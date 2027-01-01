@@ -61,7 +61,17 @@ LumenSCL is a modified version of [MotlySCL](https://github.com/motly-suana/Motl
 
 ## Install
 
-There are no prebuilt LumenSCL downloads yet, so build it from source. You need [Rust](https://rustup.rs).
+### Windows download
+
+Get the Windows x64 zip from the [latest release](https://github.com/NguynHau/LumenSCL/releases/latest), extract it to a folder of its own and run `lumen-scl.exe`. There is nothing to install.
+
+The program is not code-signed, so Windows SmartScreen may warn you the first time. `SHA256SUMS.txt` in the same release lets you check that the download is intact.
+
+There are no prebuilt Linux or macOS downloads yet.
+
+### Build from source
+
+You need [Rust](https://rustup.rs).
 
 **Windows** (also needs the Visual Studio C++ Build Tools with a Windows SDK)
 
