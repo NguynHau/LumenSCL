@@ -158,7 +158,7 @@ priority = "optional"
 assets = [
     ["target/release/lumen-scl", "usr/bin/lumen-scl", "755"],
     ["lumen-scl.desktop", "usr/share/applications/lumen-scl.desktop", "644"],
-    ["lumen-scl.appdata.xml", "usr/share/metainfo/lumen-scl.appdata.xml", "644"],
+    ["io.github.nguynhau.LumenSCL.appdata.xml", "usr/share/metainfo/io.github.nguynhau.LumenSCL.appdata.xml", "644"],
     ["assets/icon.png", "usr/share/icons/hicolor/256x256/apps/lumen-scl.png", "644"],
     ["assets/licenses/noto-fonts/LICENSE", "usr/share/doc/lumen-scl/noto-fonts-LICENSE", "644"],
     ["../LICENSE", "usr/share/doc/lumen-scl/LICENSE", "644"],
@@ -171,7 +171,7 @@ version = "1.0.0"
 assets = [
     { source = "target/release/lumen-scl", dest = "/usr/bin/lumen-scl", mode = "755" },
     { source = "lumen-scl.desktop", dest = "/usr/share/applications/lumen-scl.desktop", mode = "644" },
-    { source = "lumen-scl.appdata.xml", dest = "/usr/share/metainfo/lumen-scl.appdata.xml", mode = "644" },
+    { source = "io.github.nguynhau.LumenSCL.appdata.xml", dest = "/usr/share/metainfo/io.github.nguynhau.LumenSCL.appdata.xml", mode = "644" },
     { source = "assets/icon.png", dest = "/usr/share/icons/hicolor/256x256/apps/lumen-scl.png", mode = "644" },
     { source = "assets/licenses/noto-fonts/LICENSE", dest = "/usr/share/licenses/lumen-scl/noto-fonts-LICENSE", mode = "644", doc = true },
     { source = "../LICENSE", dest = "/usr/share/licenses/lumen-scl/LICENSE", mode = "644", doc = true },

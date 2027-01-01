@@ -38,7 +38,7 @@ rm -rf AppDir
 mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/applications AppDir/usr/share/metainfo AppDir/usr/share/icons/hicolor/256x256/apps AppDir/usr/share/licenses/noto-fonts AppDir/usr/share/licenses/lumen-scl
 install -m 755 /target-focal/x86_64-unknown-linux-gnu/release/lumen-scl AppDir/usr/bin/lumen-scl
 install -m 644 /work/desktop/lumen-scl.desktop AppDir/usr/share/applications/lumen-scl.desktop
-install -m 644 /work/desktop/lumen-scl.appdata.xml AppDir/usr/share/metainfo/lumen-scl.appdata.xml
+install -m 644 /work/desktop/io.github.nguynhau.LumenSCL.appdata.xml AppDir/usr/share/metainfo/io.github.nguynhau.LumenSCL.appdata.xml
 install -m 644 /work/desktop/assets/icon.png AppDir/usr/share/icons/hicolor/256x256/apps/lumen-scl.png
 install -m 644 /work/desktop/assets/licenses/noto-fonts/LICENSE AppDir/usr/share/licenses/noto-fonts/LICENSE
 install -m 644 /work/LICENSE AppDir/usr/share/licenses/lumen-scl/LICENSE
