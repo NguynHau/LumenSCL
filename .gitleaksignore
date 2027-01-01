@@ -1,0 +1,4 @@
+# Made-up values used by unit tests, inherited from MotlySCL. Not real credentials.
+bbd5093e5ca6944bbfdd266e277d7babb7146c3d:desktop/src/api/hls_crypto.rs:generic-api-key:451
+bbd5093e5ca6944bbfdd266e277d7babb7146c3d:desktop/src/config.rs:generic-api-key:2408
+bbd5093e5ca6944bbfdd266e277d7babb7146c3d:desktop/src/config.rs:generic-api-key:3084

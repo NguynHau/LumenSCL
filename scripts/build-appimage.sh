@@ -127,7 +127,7 @@ chmod -R a+rX AppDir
 
 APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy-plugin-appimage-x86_64.AppImage --appdir AppDir
 [ -f /work/MotlySCL-x86_64.AppImage ] && rm -f /work/MotlySCL-x86_64.AppImage
-mv MotlySCL*.AppImage /work/MotlySCL-x86_64.AppImage
+mv LumenSCL*.AppImage /work/MotlySCL-x86_64.AppImage
 chmod +x /work/MotlySCL-x86_64.AppImage
 DOCKER_EOF
 

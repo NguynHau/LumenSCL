@@ -10,6 +10,7 @@
 !packaging/macos/AppIcon.icns
 /AppDir/
 /MotlySCL*.AppImage
+/LumenSCL*.AppImage
 /linuxdeploy*.AppImage
 /desktop/AppDir/
 /desktop/MotlySCL*.AppImage
