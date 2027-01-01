@@ -1,0 +1,678 @@
+name: Release Windows, Linux & macOS
+
+on:
+  # Automatic runs are off: this workflow is set up for the original MotlySCL project.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.8.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as a pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build Native MSVC Windows Binary & Installer
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Setup MSVC toolchain & Windows SDK (rc.exe)
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
+      - name: Install Rust stable with Windows MSVC target
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+
+      - name: Run Windows unit tests
+        working-directory: desktop
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+
+      - name: Build Windows MSVC release binary
+        working-directory: desktop
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Prepare Windows portable release files & Portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path 'release-dist' -Force | Out-Null
+          Copy-Item 'desktop\target\x86_64-pc-windows-msvc\release\lumen-scl.exe' 'release-dist\motly-scl.exe' -Force
+          Copy-Item 'THIRD_PARTY_NOTICES.md' 'release-dist\THIRD_PARTY_NOTICES.md' -Force
+          Copy-Item 'LICENSE' 'release-dist\LICENSE' -Force
+
+          $portableStage = Join-Path $env:RUNNER_TEMP 'MotlySCL-Portable'
+          if (Test-Path -LiteralPath $portableStage) {
+            Remove-Item -LiteralPath $portableStage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $portableStage -Force | Out-Null
+          Copy-Item 'release-dist\motly-scl.exe' (Join-Path $portableStage 'motly-scl.exe') -Force
+          Copy-Item 'LICENSE' (Join-Path $portableStage 'LICENSE') -Force
+          Copy-Item 'THIRD_PARTY_NOTICES.md' (Join-Path $portableStage 'THIRD_PARTY_NOTICES.md') -Force
+          Copy-Item 'desktop\assets\licenses\noto-fonts\LICENSE' (Join-Path $portableStage 'NOTO-FONTS-LICENSE') -Force
+          Set-Content -LiteralPath (Join-Path $portableStage 'portable.flag') -Value 'MotlySCL Portable Mode: delete this file only if you want standard per-user storage.' -Encoding UTF8
+
+          $portableZip = 'release-dist\MotlySCL-Portable-x64.zip'
+          if (Test-Path -LiteralPath $portableZip) {
+            Remove-Item -LiteralPath $portableZip -Force
+          }
+          Compress-Archive -Path $portableStage -DestinationPath $portableZip -CompressionLevel Optimal
+          if (-not (Test-Path -LiteralPath $portableZip)) {
+            throw "Expected $portableZip was not produced"
+          }
+
+      - name: Build per-user Windows installer (Inno Setup 6)
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$' -or $tag -match '[\r\n]') {
+            throw "Invalid release tag: '$tag'"
+          }
+          $appVersion = $tag.TrimStart('v', 'V')
+          if ($appVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            $appVersion = (Select-String -Path desktop/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($null -eq $cmd) {
+              throw "Inno Setup 6 (ISCC.exe) is not pre-installed at '$iscc' and was not found on PATH; refusing unpinned installer download."
+            }
+            $iscc = $cmd.Source
+          }
+          & $iscc "/DAppVersion=$appVersion" "packaging\windows\lumenscl.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
+          }
+          if (-not (Test-Path "release-dist\MotlySCL-Setup-x64.exe")) {
+            throw "Expected release-dist\MotlySCL-Setup-x64.exe was not produced"
+          }
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MotlySCL-windows-msvc
+          path: |
+            release-dist/motly-scl.exe
+            release-dist/MotlySCL-Portable-x64.zip
+            release-dist/MotlySCL-Setup-x64.exe
+            release-dist/THIRD_PARTY_NOTICES.md
+            release-dist/LICENSE
+
+  appimage:
+    name: Build & Verify Linux x86_64 AppImage
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Install host verification tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils binutils file patchelf appstream
+
+      - name: Build & verify AppImage inside ubuntu:20.04
+        run: bash scripts/build-appimage.sh
+
+      - name: Upload Linux AppImage artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MotlySCL-x86_64-AppImage
+          path: |
+            MotlySCL-x86_64.AppImage
+            SHA256SUMS.txt
+
+  linux-packages:
+    name: Build & Verify Linux x86_64 .deb & .rpm
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Cache Cargo registry & packaging tools
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ runner.temp }}/cargo-linux-pkg/registry
+            ${{ runner.temp }}/cargo-linux-pkg/git
+            ${{ runner.temp }}/cargo-linux-pkg/bin
+            ${{ runner.temp }}/cargo-linux-pkg/.crates2.json
+            ${{ runner.temp }}/cargo-linux-pkg/.crates.toml
+            ${{ runner.temp }}/target-linux-pkg
+          key: focal-rust-cargo-deb-3.8.0-rpm-0.21.1-${{ hashFiles('desktop/Cargo.lock') }}
+
+      - name: Build .deb & .rpm inside ubuntu:20.04 (GLIBC 2.31)
+        run: |
+          mkdir -p "${{ runner.temp }}/cargo-linux-pkg/registry" \
+                   "${{ runner.temp }}/cargo-linux-pkg/git" \
+                   "${{ runner.temp }}/cargo-linux-pkg/bin" \
+                   "${{ runner.temp }}/target-linux-pkg" \
+                   release-linux-pkg
+          HOST_UID="$(id -u)"
+          HOST_GID="$(id -g)"
+          cat <<'DOCKER_EOF' > "${{ runner.temp }}/build-linux-packages.sh"
+          set -euo pipefail
+          trap "rm -rf /work/desktop/target; chown -R $HOST_UID:$HOST_GID /cargo /target-linux-pkg /work/release-linux-pkg 2>/dev/null || true" EXIT
+          export DEBIAN_FRONTEND=noninteractive
+          export CARGO_HOME=/cargo
+          export RUSTUP_HOME=/tmp/rustup
+          export CARGO_TARGET_DIR=/target-linux-pkg
+
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            curl ca-certificates build-essential pkg-config \
+            libasound2-dev libdbus-1-dev dpkg-dev rpm libarchive-tools file xz-utils desktop-file-utils
+
+          RUSTUP_VERSION="1.29.3"
+          RUSTUP_INIT_URL="https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          RUSTUP_INIT_SHA256="b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
+          curl --proto "=https" --tlsv1.2 -fsSL "${RUSTUP_INIT_URL}" -o /tmp/rustup-init
+          echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c -
+          chmod 700 /tmp/rustup-init && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain stable && rm -f /tmp/rustup-init
+          export PATH="/tmp/rustup/bin:$CARGO_HOME/bin:$PATH"
+
+          CARGO_DEB_VERSION="3.8.0"
+          CARGO_GENERATE_RPM_VERSION="0.21.1"
+          INSTALLED_TOOLS="$(cargo install --list)"
+          if ! command -v cargo-deb >/dev/null 2>&1 || [[ "$INSTALLED_TOOLS" != *"cargo-deb v${CARGO_DEB_VERSION}:"* ]]; then
+            cargo install cargo-deb --version "${CARGO_DEB_VERSION}" --locked --force
+          fi
+          if ! command -v cargo-generate-rpm >/dev/null 2>&1 || [[ "$INSTALLED_TOOLS" != *"cargo-generate-rpm v${CARGO_GENERATE_RPM_VERSION}:"* ]]; then
+            cargo install cargo-generate-rpm --version "${CARGO_GENERATE_RPM_VERSION}" --locked --force
+          fi
+          INSTALLED_TOOLS="$(cargo install --list)"
+          [[ "$INSTALLED_TOOLS" == *"cargo-deb v${CARGO_DEB_VERSION}:"* ]]
+          [[ "$INSTALLED_TOOLS" == *"cargo-generate-rpm v${CARGO_GENERATE_RPM_VERSION}:"* ]]
+
+          cd /work/desktop
+          desktop-file-validate lumen-scl.desktop
+          cargo test --locked
+          cargo build --release --locked
+          mkdir -p target/release
+          cp /target-linux-pkg/release/lumen-scl target/release/lumen-scl
+
+          cargo deb --no-build --no-strip --output /work/release-linux-pkg/MotlySCL-x86_64.deb
+          cargo generate-rpm --auto-req builtin --payload-compress xz --output /work/release-linux-pkg
+          mv /work/release-linux-pkg/lumen-scl-*.rpm /work/release-linux-pkg/MotlySCL-x86_64.rpm
+          rm -rf /work/desktop/target
+
+          echo "=== Verify .deb contents & Depends ==="
+          dpkg-deb -I /work/release-linux-pkg/MotlySCL-x86_64.deb
+          DEB_DEPS="$(dpkg-deb -f /work/release-linux-pkg/MotlySCL-x86_64.deb Depends)"
+          echo "DEB Depends: $DEB_DEPS"
+          echo "$DEB_DEPS" | grep -q "libxkbcommon"
+          DEB_LIST="$(dpkg-deb -c /work/release-linux-pkg/MotlySCL-x86_64.deb)"
+          echo "$DEB_LIST"
+          echo "$DEB_LIST" | grep -q "usr/bin/lumen-scl"
+          echo "$DEB_LIST" | grep -q "usr/share/applications/lumen-scl.desktop"
+          echo "$DEB_LIST" | grep -q "usr/share/icons/hicolor/256x256/apps/lumen-scl.png"
+
+          echo "=== Verify .rpm contents, Requires & payload extraction ==="
+          rpm -qpi /work/release-linux-pkg/MotlySCL-x86_64.rpm
+          RPM_REQS="$(rpm -qpR /work/release-linux-pkg/MotlySCL-x86_64.rpm)"
+          echo "$RPM_REQS"
+          echo "$RPM_REQS" | grep -q "libc.so.6"
+          echo "$RPM_REQS" | grep -q "libasound.so.2"
+          echo "$RPM_REQS" | grep -q "libXcursor.so.1"
+          RPM_LIST="$(rpm -qpl /work/release-linux-pkg/MotlySCL-x86_64.rpm)"
+          echo "$RPM_LIST"
+          echo "$RPM_LIST" | grep -q "/usr/bin/lumen-scl"
+          echo "$RPM_LIST" | grep -q "/usr/share/applications/lumen-scl.desktop"
+          echo "$RPM_LIST" | grep -q "/usr/share/icons/hicolor/256x256/apps/lumen-scl.png"
+          rpm -K --nosignature /work/release-linux-pkg/MotlySCL-x86_64.rpm
+          RPM_PAYLOAD="$(bsdtar -tf /work/release-linux-pkg/MotlySCL-x86_64.rpm)"
+          echo "$RPM_PAYLOAD"
+          echo "$RPM_PAYLOAD" | grep -q "usr/bin/lumen-scl"
+          DOCKER_EOF
+          bash -n "${{ runner.temp }}/build-linux-packages.sh"
+          docker run --rm \
+            -e HOST_UID="$HOST_UID" \
+            -e HOST_GID="$HOST_GID" \
+            -v "$PWD:/work" \
+            -v "${{ runner.temp }}/cargo-linux-pkg:/cargo" \
+            -v "${{ runner.temp }}/target-linux-pkg:/target-linux-pkg" \
+            -v "${{ runner.temp }}/build-linux-packages.sh:/tmp/build-linux-packages.sh:ro" \
+            ubuntu:20.04@sha256:8feb4d8ca5354def3d8fce243717141ce31e2c428701f6682bd2fafe15388214 bash /tmp/build-linux-packages.sh
+
+      - name: Upload Linux .deb & .rpm artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MotlySCL-linux-packages
+          path: |
+            release-linux-pkg/MotlySCL-x86_64.deb
+            release-linux-pkg/MotlySCL-x86_64.rpm
+
+  macos:
+    name: Build macOS Universal App & DMG
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Install Rust stable (Apple Silicon + Intel targets)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+
+      - name: Run macOS unit tests
+        working-directory: desktop
+        run: cargo test --locked
+
+      - name: Package universal MotlySCL.app and .dmg
+        run: ./scripts/build-macos.sh --universal --dmg
+
+      - name: Smoke-test universal bundle and collect release archives
+        run: |
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" dist/MotlySCL.app/Contents/Info.plist
+          ARCHS="$(lipo -archs dist/MotlySCL.app/Contents/MacOS/MotlySCL)"
+          echo "Universal archs: $ARCHS"
+          echo "$ARCHS" | grep -q "arm64"
+          echo "$ARCHS" | grep -q "x86_64"
+          codesign --verify --deep --strict dist/MotlySCL.app
+          mkdir -p release-macos
+          cp dist/MotlySCL-*-macos.dmg release-macos/MotlySCL-macos.dmg
+          cp dist/MotlySCL-*-macos.zip release-macos/MotlySCL-macos.zip
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MotlySCL-macos-universal
+          path: |
+            release-macos/MotlySCL-macos.dmg
+            release-macos/MotlySCL-macos.zip
+
+  publish:
+    name: Publish Combined GitHub Release
+    needs: [windows, appimage, linux-packages, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: MotlySCL-windows-msvc
+          path: release-dist
+
+      - name: Download Linux AppImage artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: MotlySCL-x86_64-AppImage
+          path: release-appimage
+
+      - name: Download Linux .deb & .rpm artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: MotlySCL-linux-packages
+          path: release-dist
+
+      - name: Download macOS artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: MotlySCL-macos-universal
+          path: release-dist
+
+      - name: Verify bundles & generate combined SHA256SUMS.txt
+        run: |
+          mv release-appimage/MotlySCL-x86_64.AppImage release-dist/MotlySCL-x86_64.AppImage
+          chmod +x release-dist/MotlySCL-x86_64.AppImage
+          rm -rf release-verify
+          mkdir -p release-verify
+          (cd release-verify && ../release-dist/MotlySCL-x86_64.AppImage --appimage-extract >/dev/null)
+          for req in \
+            libasound.so.2 \
+            libdbus-1.so.3 \
+            libxkbcommon-x11.so.0 \
+            libxkbcommon.so.0 \
+            libxcb-xkb.so.1 \
+            libXcursor.so.1 \
+            libXi.so.6 \
+            libXrandr.so.2 \
+            libX11-xcb.so.1 \
+            libwayland-cursor.so.0 \
+            libwayland-egl.so.1; do
+            test -f "release-verify/squashfs-root/usr/lib/$req" || {
+              echo "ERROR: Release AppImage missing required library $req"
+              exit 1
+            }
+          done
+          test -s release-dist/motly-scl.exe
+          test -s release-dist/MotlySCL-Portable-x64.zip
+          test -s release-dist/MotlySCL-Setup-x64.exe
+          test -s release-dist/MotlySCL-x86_64.deb
+          test -s release-dist/MotlySCL-x86_64.rpm
+          test -s release-dist/MotlySCL-macos.dmg
+          test -s release-dist/MotlySCL-macos.zip
+          rm -rf release-verify release-appimage
+          (
+            cd release-dist &&
+            sha256sum -b \
+              motly-scl.exe \
+              MotlySCL-Portable-x64.zip \
+              MotlySCL-Setup-x64.exe \
+              MotlySCL-x86_64.AppImage \
+              MotlySCL-x86_64.deb \
+              MotlySCL-x86_64.rpm \
+              MotlySCL-macos.dmg \
+              MotlySCL-macos.zip > SHA256SUMS.txt &&
+            sha256sum -c SHA256SUMS.txt &&
+            cat SHA256SUMS.txt
+          )
+
+      - name: Generate GitHub Build Provenance Attestations
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-dist/motly-scl.exe
+            release-dist/MotlySCL-Portable-x64.zip
+            release-dist/MotlySCL-Setup-x64.exe
+            release-dist/MotlySCL-x86_64.AppImage
+            release-dist/MotlySCL-x86_64.deb
+            release-dist/MotlySCL-x86_64.rpm
+            release-dist/MotlySCL-macos.dmg
+            release-dist/MotlySCL-macos.zip
+
+      - name: Checkout repository for release notes & package manifests
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          path: release-notes-repo
+          sparse-checkout: |
+            docs/releases
+            packaging
+            scripts
+
+      - name: Render Scoop & Winget manifests from SHA256SUMS.txt (stable semver tags only)
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          if [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            python3 release-notes-repo/scripts/update-package-manifests.py \
+              --tag "$RELEASE_TAG" \
+              --sums release-dist/SHA256SUMS.txt \
+              --repo-root release-notes-repo \
+              --output-dir release-manifests
+          else
+            echo "Skipping Scoop/Winget manifest generation for pre-release tag: $RELEASE_TAG"
+            mkdir -p release-manifests
+          fi
+
+      - name: Upload rendered Scoop & Winget manifests
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MotlySCL-package-manifests
+          path: release-manifests
+          if-no-files-found: ignore
+
+      - name: Publish or update GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+          IS_PRERELEASE: ${{ inputs.prerelease || false }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          NOTES_FILE="release-notes-repo/docs/releases/${RELEASE_TAG}.md"
+          CREATE_RELEASE_ARGS=()
+          EDIT_RELEASE_ARGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            CREATE_RELEASE_ARGS+=(--prerelease)
+            EDIT_RELEASE_ARGS+=(--prerelease)
+          else
+            CREATE_RELEASE_ARGS+=(--latest)
+            EDIT_RELEASE_ARGS+=(--prerelease=false --latest)
+          fi
+          if gh release view "$RELEASE_TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" -R "$GH_REPO" \
+              release-dist/motly-scl.exe \
+              release-dist/MotlySCL-Portable-x64.zip \
+              release-dist/MotlySCL-Setup-x64.exe \
+              release-dist/MotlySCL-x86_64.AppImage \
+              release-dist/MotlySCL-x86_64.deb \
+              release-dist/MotlySCL-x86_64.rpm \
+              release-dist/MotlySCL-macos.dmg \
+              release-dist/MotlySCL-macos.zip \
+              release-dist/SHA256SUMS.txt \
+              release-dist/THIRD_PARTY_NOTICES.md \
+              release-dist/LICENSE \
+              --clobber
+            if [ -f "$NOTES_FILE" ]; then
+              gh release edit "$RELEASE_TAG" -R "$GH_REPO" --title "MotlySCL $RELEASE_TAG" --notes-file "$NOTES_FILE" "${EDIT_RELEASE_ARGS[@]}"
+            else
+              gh release edit "$RELEASE_TAG" -R "$GH_REPO" --title "MotlySCL $RELEASE_TAG" "${EDIT_RELEASE_ARGS[@]}"
+            fi
+          else
+            if [ -f "$NOTES_FILE" ]; then
+              gh release create "$RELEASE_TAG" -R "$GH_REPO" \
+                release-dist/motly-scl.exe \
+                release-dist/MotlySCL-Portable-x64.zip \
+                release-dist/MotlySCL-Setup-x64.exe \
+                release-dist/MotlySCL-x86_64.AppImage \
+                release-dist/MotlySCL-x86_64.deb \
+                release-dist/MotlySCL-x86_64.rpm \
+                release-dist/MotlySCL-macos.dmg \
+                release-dist/MotlySCL-macos.zip \
+                release-dist/SHA256SUMS.txt \
+                release-dist/THIRD_PARTY_NOTICES.md \
+                release-dist/LICENSE \
+                --title "MotlySCL $RELEASE_TAG" \
+                --notes-file "$NOTES_FILE" \
+                "${CREATE_RELEASE_ARGS[@]}"
+            else
+              gh release create "$RELEASE_TAG" -R "$GH_REPO" \
+                release-dist/motly-scl.exe \
+                release-dist/MotlySCL-Portable-x64.zip \
+                release-dist/MotlySCL-Setup-x64.exe \
+                release-dist/MotlySCL-x86_64.AppImage \
+                release-dist/MotlySCL-x86_64.deb \
+                release-dist/MotlySCL-x86_64.rpm \
+                release-dist/MotlySCL-macos.dmg \
+                release-dist/MotlySCL-macos.zip \
+                release-dist/SHA256SUMS.txt \
+                release-dist/THIRD_PARTY_NOTICES.md \
+                release-dist/LICENSE \
+                --title "MotlySCL $RELEASE_TAG" \
+                --generate-notes \
+                "${CREATE_RELEASE_ARGS[@]}"
+            fi
+          fi
+
+      - name: Scan release artifacts with VirusTotal & append reports
+        continue-on-error: true
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VT_API_KEY:-}" ]; then
+            echo "VT_API_KEY secret is not configured; skipping automated VirusTotal scan."
+            exit 0
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+          # Strip any stray CR/LF/quotes so curl config stays valid without logging the secret.
+          VT_KEY_CLEAN="${VT_API_KEY//[$'\r\n\"\\']/}"
+          if [ -z "$VT_KEY_CLEAN" ]; then
+            echo "VT_API_KEY is empty after sanitization; skipping automated VirusTotal scan."
+            exit 0
+          fi
+
+          shopt -s nullglob
+          CANDIDATES=(
+            release-dist/*.exe
+            release-dist/*.zip
+            release-dist/*.AppImage
+            release-dist/*.deb
+            release-dist/*.rpm
+            release-dist/*.tar.gz
+            release-dist/*.dmg
+          )
+          shopt -u nullglob
+
+          FILES=()
+          for f in "${CANDIDATES[@]}"; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            [ "$base" = "SHA256SUMS.txt" ] && continue
+            FILES+=("$f")
+          done
+
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No release artifacts found to scan."
+            exit 0
+          fi
+
+          VT_SECTION_FILE="$(mktemp)"
+          VT_RESP_FILE="$(mktemp)"
+          trap 'rm -f "$VT_SECTION_FILE" "$VT_RESP_FILE"' EXIT
+
+          {
+            echo "<!-- virustotal-reports:start -->"
+            echo "### VirusTotal Reports"
+            echo ""
+            echo "| File | Report |"
+            echo "| :--- | :--- |"
+          } > "$VT_SECTION_FILE"
+
+          UPLOADED_COUNT=0
+          TOTAL="${#FILES[@]}"
+          for idx in "${!FILES[@]}"; do
+            f="${FILES[$idx]}"
+            fname="$(basename "$f")"
+            sha256="$(sha256sum "$f" | awk '{print tolower($1)}')"
+            fsize="$(stat -c%s "$f")"
+            upload_url="https://www.virustotal.com/api/v3/files"
+
+            if [ "$fsize" -gt 33554432 ]; then
+              echo "Requesting large-file VirusTotal upload URL for ${fname} (${fsize} bytes)..."
+              url_code="$(curl -sS -o "$VT_RESP_FILE" -w '%{http_code}' \
+                --connect-timeout 15 --max-time 60 \
+                -K <(printf 'header = "x-apikey: %s"\n' "$VT_KEY_CLEAN") \
+                "https://www.virustotal.com/api/v3/files/upload_url" || echo "000")"
+              if [ "$url_code" -lt 200 ] || [ "$url_code" -ge 300 ]; then
+                echo "WARNING: VirusTotal upload_url request for ${fname} returned HTTP ${url_code}; skipping."
+                sleep 16
+                continue
+              fi
+              upload_url="$(jq -r '.data // empty' "$VT_RESP_FILE")"
+              if [[ ! "$upload_url" =~ ^https://([a-z0-9-]+\.)?virustotal\.com/ ]]; then
+                echo "WARNING: VirusTotal returned an invalid upload URL for ${fname}; skipping."
+                sleep 16
+                continue
+              fi
+              # Respect free-tier 4 req/min limit before the actual upload.
+              sleep 16
+            fi
+
+            echo "Uploading ${fname} (sha256: ${sha256}) to VirusTotal..."
+            http_code="$(curl -sS -o "$VT_RESP_FILE" -w '%{http_code}' \
+              --connect-timeout 15 --max-time 180 \
+              -K <(printf 'header = "x-apikey: %s"\n' "$VT_KEY_CLEAN") \
+              -F "file=@${f}" \
+              "$upload_url" || echo "000")"
+
+            if [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ] || [ "$http_code" -eq 409 ]; then
+              report_url="https://www.virustotal.com/gui/file/${sha256}"
+              printf '| `%s` | [%s](%s) |\n' "$fname" "$report_url" "$report_url" >> "$VT_SECTION_FILE"
+              UPLOADED_COUNT=$((UPLOADED_COUNT + 1))
+              echo "VirusTotal accepted ${fname} (HTTP ${http_code}): ${report_url}"
+            else
+              echo "WARNING: VirusTotal upload for ${fname} failed with HTTP ${http_code}."
+            fi
+
+            if [ $((idx + 1)) -lt "$TOTAL" ]; then
+              sleep 16
+            fi
+          done
+
+          echo "<!-- virustotal-reports:end -->" >> "$VT_SECTION_FILE"
+
+          if [ "$UPLOADED_COUNT" -eq 0 ]; then
+            echo "WARNING: No files were uploaded to VirusTotal; leaving GitHub Release notes unchanged."
+            exit 0
+          fi
+
+          CURRENT_BODY="$(gh release view "$RELEASE_TAG" -R "$GH_REPO" --json body -q .body)"
+          MERGED_NOTES="$(mktemp)"
+          trap 'rm -f "$VT_SECTION_FILE" "$VT_RESP_FILE" "$MERGED_NOTES"' EXIT
+
+          CURRENT_BODY="$CURRENT_BODY" VT_SECTION_FILE="$VT_SECTION_FILE" MERGED_NOTES="$MERGED_NOTES" python3 - <<'PYEOF'
+          import os, pathlib, re
+
+          body = os.environ["CURRENT_BODY"].replace("\r\n", "\n")
+          vt_section = pathlib.Path(os.environ["VT_SECTION_FILE"]).read_text(encoding="utf-8").strip()
+
+          # Remove any previously appended VirusTotal Reports block so re-runs stay idempotent.
+          marked_re = re.compile(
+              r"\n*<!-- virustotal-reports:start -->.*?<!-- virustotal-reports:end -->\n*",
+              re.S,
+          )
+          plain_re = re.compile(
+              r"\n*^### VirusTotal Reports\n.*?(?=^## |\Z)",
+              re.M | re.S,
+          )
+          if marked_re.search(body):
+              body = marked_re.sub("\n\n", body)
+          elif plain_re.search(body):
+              body = plain_re.sub("\n\n", body)
+
+          body = body.strip()
+          merged = f"{body}\n\n{vt_section}\n" if body else f"{vt_section}\n"
+          pathlib.Path(os.environ["MERGED_NOTES"]).write_text(merged, encoding="utf-8")
+          PYEOF
+
+          gh release edit "$RELEASE_TAG" -R "$GH_REPO" --notes-file "$MERGED_NOTES"
+          echo "Appended VirusTotal Reports section (${UPLOADED_COUNT} files) to release ${RELEASE_TAG}."

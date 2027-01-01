@@ -1,0 +1,195 @@
+[package]
+name = "lumen-scl"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/NguynHau/LumenSCL"
+homepage = "https://motlysuana.org"
+description = "Desktop SoundCloud client for Windows, Linux, and macOS written in Rust"
+
+[features]
+demo-capture = []
+
+[dependencies]
+egui = { version = "0.33", default-features = false }
+egui-winit = { version = "0.33", default-features = false, features = ["clipboard", "links"] }
+egui_glow = { version = "0.33", default-features = false }
+glow = "0.16"
+glutin = { version = "0.32", default-features = false, features = ["egl"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["egl"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots-no-provider", "stream", "gzip"] }
+# Already compiled for rustls on all platforms; used for encrypted local keystore, cast relay tokens, and release SHA-256 verification.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+socket2 = "0.6"
+webbrowser = "1"
+futures-util = "0.3"
+url = "2"
+unicode-normalization = "0.1"
+rodio = { version = "0.22.2", default-features = false, features = ["playback", "mp3", "mp4"] }
+cpal = "0.17"
+ogg = "0.9.2"
+opus-decoder = "0.1"
+raw-window-handle = "0.6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+lru = "0.19"
+directories = "6"
+crossbeam-channel = "0.5"
+arabic = "0.2"
+unicode-bidi = "0.3"
+unicode-bidi-mirroring = "0.4"
+unicode-segmentation = "1"
+unicode-linebreak = "0.1"
+
+[dev-dependencies]
+# CodSpeed-instrumented drop-in for `divan`; see benches/audio_dsp.rs.
+divan = { version = "6.2.0", package = "codspeed-divan-compat" }
+
+[[bench]]
+name = "audio_dsp"
+harness = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+egui-winit = { version = "0.33", default-features = false, features = ["x11", "wayland"] }
+glutin = { version = "0.32", default-features = false, features = ["glx", "x11", "wayland", "egl"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["glx", "x11", "wayland", "egl"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "rwh_06"] }
+# Optional runtime CPU software renderer (`--software` / `MOTLY_RENDERER=software` / Settings -> Performance)
+# for low-RAM Linux setups without loading Mesa/libGL/libEGL.
+bytemuck = "1"
+egui_software_backend = { version = "0.0.2", default-features = false, features = ["std"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+souvlaki = "0.9"
+ksni = { version = "0.4", default-features = false, features = ["tokio"] }
+secret-service = { version = "6", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Status bar (menu bar extra) item — NSStatusItem via tray-icon.
+tray-icon = { version = "0.28", default-features = false }
+# Now Playing / Control Center integration + hardware media keys.
+souvlaki = "0.9"
+# Native AppKit & UserNotifications glue: app menu, About panel, activation policy, Dock behavior, opt-in notifications.
+block2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2 = { version = "0.6", features = ["exception"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSBundle",
+  "NSError",
+  "NSProcessInfo",
+  "NSString",
+  "NSURL",
+] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "UNNotificationAttachment",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSApplication",
+  "NSAppearance",
+  "NSMenu",
+  "NSMenuItem",
+  "NSEvent",
+  "NSResponder",
+  "NSRunningApplication",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+glutin = { version = "0.32", default-features = false, features = ["wgl"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["wgl"] }
+souvlaki = "0.9"
+tray-icon = { version = "0.28", default-features = false }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Pipes",
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_Controls",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# Unwind, never abort: catch_unwind must recover from decoder/demuxer panics
+# on malformed or streaming tracks instead of terminating the app.
+panic = "unwind"
+
+[package.metadata.deb]
+name = "lumen-scl"
+maintainer = "Motlysuana <saoluutatca1@gmail.com>"
+copyright = "2026, Motlysuana"
+license-file = ["../LICENSE", "0"]
+extended-description = """\
+MotlySCL is a native desktop SoundCloud client written in Rust (winit, glutin, \
+egui_glow, and rodio) with no embedded Chromium or WebView2 runtime."""
+depends = "$auto, libgl1 | libegl1, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2, libx11-xcb1, libwayland-cursor0, libwayland-egl1"
+section = "sound"
+priority = "optional"
+assets = [
+    ["target/release/lumen-scl", "usr/bin/lumen-scl", "755"],
+    ["lumen-scl.desktop", "usr/share/applications/lumen-scl.desktop", "644"],
+    ["lumen-scl.appdata.xml", "usr/share/metainfo/lumen-scl.appdata.xml", "644"],
+    ["assets/icon.png", "usr/share/icons/hicolor/256x256/apps/lumen-scl.png", "644"],
+    ["assets/licenses/noto-fonts/LICENSE", "usr/share/doc/lumen-scl/noto-fonts-LICENSE", "644"],
+    ["../LICENSE", "usr/share/doc/lumen-scl/LICENSE", "644"],
+    ["../THIRD_PARTY_NOTICES.md", "usr/share/doc/lumen-scl/THIRD_PARTY_NOTICES.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "lumen-scl"
+version = "1.0.0"
+assets = [
+    { source = "target/release/lumen-scl", dest = "/usr/bin/lumen-scl", mode = "755" },
+    { source = "lumen-scl.desktop", dest = "/usr/share/applications/lumen-scl.desktop", mode = "644" },
+    { source = "lumen-scl.appdata.xml", dest = "/usr/share/metainfo/lumen-scl.appdata.xml", mode = "644" },
+    { source = "assets/icon.png", dest = "/usr/share/icons/hicolor/256x256/apps/lumen-scl.png", mode = "644" },
+    { source = "assets/licenses/noto-fonts/LICENSE", dest = "/usr/share/licenses/lumen-scl/noto-fonts-LICENSE", mode = "644", doc = true },
+    { source = "../LICENSE", dest = "/usr/share/licenses/lumen-scl/LICENSE", mode = "644", doc = true },
+    { source = "../THIRD_PARTY_NOTICES.md", dest = "/usr/share/licenses/lumen-scl/THIRD_PARTY_NOTICES.md", mode = "644", doc = true },
+]
+
+# Use cross-distro ELF SONAME capabilities instead of Fedora-only package names
+# so the RPM resolves cleanly on Fedora, RHEL/Rocky/Alma, and openSUSE.
+[package.metadata.generate-rpm.requires]
+"libasound.so.2()(64bit)" = "*"
+"libdbus-1.so.3()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libXrandr.so.2()(64bit)" = "*"
+"libX11-xcb.so.1()(64bit)" = "*"
+"libwayland-cursor.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libGL.so.1()(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"

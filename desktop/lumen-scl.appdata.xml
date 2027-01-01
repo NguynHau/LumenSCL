@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>lumen-scl.desktop</id>
+  <name>LumenSCL</name>
+  <summary>Native Rust SoundCloud desktop client for Windows, Linux, and macOS</summary>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer_name>Motlysuana</developer_name>
+  <description>
+    <p>
+      LumenSCL is a modified version of MotlySCL: a standalone SoundCloud desktop music player written in Rust
+      using winit, glutin, egui_glow (OpenGL), rodio/symphonia, and rustls with no embedded Chromium or WebView2 runtime.
+    </p>
+    <p>
+      Features include Wi-Fi Speakers (Google Cast &amp; DLNA/UPnP), Discord Rich Presence, 16 modular performance toggles (including YouTube-style Playback Progress Resume),
+      local-only Motly Wrapped PNG receipt export, on-demand Following Feed (uploads + reposts), 6 UI languages (English, Vietnamese, German, Russian, Spanish, Simplified Chinese) with Arabic RTL shaping,
+      Discover charts, Related Tracks Radio, non-DRM Go+ HQ (256kbps AAC/Opus/HLS),
+      10-band graphic equalizer with custom presets, AutoMix beat-sync crossfade, smart volume
+      normalization, A-B loop, Sleep Timer, synced LRCLib lyrics, third-party playlist importer,
+      and Secret Service / ChaCha20-Poly1305 credential protection.
+    </p>
+  </description>
+  <launchable type="desktop-id">lumen-scl.desktop</launchable>
+  <url type="homepage">https://github.com/NguynHau/LumenSCL</url>
+  <url type="bugtracker">https://github.com/NguynHau/LumenSCL/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>MotlySCL Liquid Glass multi-theme workspace with Discover, Playlist Importer, Synced Lyrics, and Artist Profiles</caption>
+      <image>https://raw.githubusercontent.com/motly-suana/MotlySCL/main/docs/showcase-hero.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2027-01-01">
+      <description>
+        <p>First LumenSCL release, based on MotlySCL 1.9.1.</p>
+      </description>
+    </release>
+    <release version="1.9.1" date="2026-12-29">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.9.1</url>
+      <description>
+        <p>MotlySCL v1.9.1 release: opt-in Linux CPU software renderer with low-CPU pacing and automatic OpenGL fallback, opt-in native track-change notifications across Linux, Windows and macOS, track play counts and customizable close-action dialog, faster bounded DLNA speaker discovery, lower static-playback wakeups and Queue/Likes memory use, bookmarks and playback fixes, and comprehensive token/account-switch/cache security hardening.</p>
+      </description>
+    </release>
+    <release version="1.9.0" date="2026-12-27">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.9.0</url>
+      <description>
+        <p>MotlySCL v1.9.0 stable release: smart lyrics engine with duet left/right layout, backing vocals and style presets, Bass Boost and Space Reverb with polyphase resampling, redesigned Settings and Changelog, unified Setup and Portable storage with one-click reset, opt-out switches for crash logs and play history sync, lower Tray and idle memory usage, and a smaller binary build.</p>
+      </description>
+    </release>
+    <release version="1.9.0~rc.3" type="development" date="2026-12-18">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.9.0-rc.3</url>
+      <description>
+        <p>Major visual and efficiency update building on v1.9.0-rc.2: real OpenGL Liquid Glass GLSL refraction on floating chrome, 32x32 Apple Music-style Living Light in Now Playing, giant synced and word-by-word Karaoke lyrics across 4 zero-auth sources with 12s timeout and instant task cancellation, 3 new themes (9 total), in-app zero-RAM changelog and version comparison modal, critically-damped spring physics, lower Tray and minimized background playback memory, and safer OpenGL context restore guards.</p>
+      </description>
+    </release>
+    <release version="1.9.0~rc.2" type="development" date="2026-12-16">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.9.0-rc.2</url>
+      <description>
+        <p>Latest release building on v1.9.0-rc.1: Liked Tracks infinite scroll across List, Grid, and Wave views, automatic Go+ unplayable track skipping during Shuffle and Auto-advance with loop protection, Miniplayer smart bottom-right positioning with full main-window geometry and maximized state restore, native Windows Taskbar Thumbnail media controls (Previous, Play/Pause, Next) with SMTC hardening, and reliable System Tray window restoration.</p>
+      </description>
+    </release>
+    <release version="1.9.0~rc.1" type="development" date="2026-12-15">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.9.0-rc.1</url>
+      <description>
+        <p>Release Candidate for v1.9.0: multi-shelf SoundCloud Web Discover and Made For You mixes, optional Dual-Auth Web Boost pairing 1-click OAuth with a secondary read-only Web token, modern SoundCloud Web JWT token support, global List/Grid/Wave layouts with lazy-loaded SoundCloud waveforms, Artist Profile Reposts tab, local track timestamp bookmarks and right-drag A-B loop selection, remove-from-any-list context action, synced live Like counters with zero-RAM read-time UI overlay, play history sync, virtualized Likes/Grid/Queue/Recent scrolling, bounded media buffers, zero browser cookie scanning, and supply-chain hardening.</p>
+      </description>
+    </release>
+    <release version="1.8.3" date="2026-12-10">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.3</url>
+      <description>
+        <p>Windows per-user Inno Setup installer (no admin required), native Linux .deb and .rpm packages alongside AppImage, Scoop/Winget manifests, local Motly Wrapped PNG listening receipt export, Playback Progress Resume enabled by default (16 modular toggles), full album/playlist track hydration beyond SoundCloud's 5-track preview, lower startup and open-window memory spikes, removed third-party OAuth fallback hosts, faster tray-restore hero cover priority, and built-in --verify-sha256 release verification.</p>
+      </description>
+    </release>
+    <release version="1.8.2" date="2026-12-08">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.2</url>
+      <description>
+        <p>Opt-in YouTube-style Playback Progress &amp; Exact Resume (~4.8 KB RAM bounded LRU, exact cached and HLS sub-segment precision seek, coalesced SSD-friendly persistence, 2.5px vector progress indicator, AutoMix/Crossfade 100% preserved), on-demand Following Feed (uploads + reposts) with zero-leak eviction &amp; Performance toggle, 6 native UI languages (EN/VI/DE/RU/ES/zh-CN) with Arabic RTL text rendering (PR #10), OAuth 401 credential cleanup &amp; empty playlist fallback fix, and Search Play All / Track Radio / playlist queue reliability fixes.</p>
+      </description>
+    </release>
+    <release version="1.8.1" date="2026-12-07">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.1</url>
+      <description>
+        <p>Major pure-Rust RAM optimization (read-only OS font mmap, disabled egui default_fonts, minimal OpenGL config, CJK deduplication, idle font/animation flushing), YouTube &amp; YouTube Music public playlist importer, leaner streaming disk cache (16 KB write / 32 KB read, 50 MB–5 GB LRU presets with compact eviction), macOS App Nap playback assertion and occluded stepping fix, persistent guest/signed-in listening history and local library cache, Linux ChaCha20-Poly1305 fallback keystore, relative track upload age, resilient artwork CDN/avatar fallbacks, and audio mutex/crossfade &amp; Cast/Discord cancel-safety hardening.</p>
+      </description>
+    </release>
+    <release version="1.8.0" date="2026-12-06">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.8.0</url>
+      <description>
+        <p>Prebuilt macOS 11+ Universal (.dmg/.zip) support, Discord Rich Presence over local IPC, 14 modular performance toggles, shared CJK/symbol font deduplication, PipeWire idle poll suppression, and expanded X11/AppImage runtime bundling.</p>
+      </description>
+    </release>
+    <release version="1.7.10" date="2026-12-06">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.10</url>
+    </release>
+    <release version="1.7.9" date="2026-12-06">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.9</url>
+    </release>
+    <release version="1.7.8" date="2026-12-05">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.8</url>
+    </release>
+    <release version="1.7.7" date="2026-12-05">
+      <url>https://github.com/motly-suana/MotlySCL/releases/tag/v1.7.7</url>
+    </release>
+  </releases>
+</component>

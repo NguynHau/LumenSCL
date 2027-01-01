@@ -1,0 +1,2547 @@
+// SPDX-FileCopyrightText: Copyright (C) 2026 Motlysuana and MotlySCL contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Seamless `ytm-rs`-style main content stage:
+//! - Frameless integrated top bar (centered/left search pill + single compact Account avatar
+//!   button, respecting the top-right custom window controls).
+//! - Clean edge-to-edge Search, Liked Tracks, Playlists (grid + detail hero), Queue,
+//!   and Settings pages — and hides the search bar completely when Now Playing is open.
+
+use egui::{
+    pos2, vec2, Color32, CornerRadius, CursorIcon, Id, Margin, Pos2, Rect, ScrollArea, Sense,
+    Stroke, Ui, Vec2,
+};
+
+use crate::api::lyrics::TrackLyrics;
+use crate::api::made_for_you::{build_discover_shelves, DiscoverShelf, MadeForYouMix};
+use crate::artwork::ArtworkCache;
+use crate::audio::PlaybackSnapshot;
+use crate::config::{AppConfig, TrackLayout};
+use crate::i18n::{import_matching_label, tr, tracks_count, wrapped_export_btn_label, Language};
+use crate::models::{
+    FeedFilter, FeedItem, LoginBrowserTab, NavTab, PlayMode, Playlist, ProfileTab, SearchMode,
+    SettingsTab, StreamQuality, Track, User, UserProfile,
+};
+
+/// Memoized likes filter cache: `(raw_filter, likes_rev, filtered_indices)`.
+/// Recomputed only when the filter string or likes list revision changes.
+/// Stores indices rather than cloning `Track` structs on every filter keystroke/frame.
+pub type LikesFilterCache = Option<(String, u64, Vec<usize>)>;
+
+/// Memoized Discover shelves cache keyed by `(lang, auth_session_gen, discover_rev,
+/// recent_history_rev, likes_rev)`. Recomputed only when an input revision changes
+/// instead of cloning shelves and tracks every rendered frame.
+pub type DiscoverShelvesCacheKey = (Language, u64, u64, u64, u64);
+pub type DiscoverShelvesCache = Option<(DiscoverShelvesCacheKey, Vec<DiscoverShelf>)>;
+use crate::ui::discover_shelf::{
+    render_daily_mix_hero, render_horizontal_shelf, shelf_heading, web_shelf_card, SHELF_CARD_W,
+};
+use crate::ui::feed_view::render_following_view;
+use crate::ui::icons::{
+    paint_lucide, LUCIDE_REFRESH, LUCIDE_SEARCH, LUCIDE_SHUFFLE, LUCIDE_TRASH, LUCIDE_X,
+};
+use crate::ui::now_playing::{render_now_playing, NowPlayingAction, NowPlayingProps};
+use crate::ui::player_bar::FLOATING_BAR_CLEARANCE;
+use crate::ui::profile_view::{
+    render_profile_view, user_card, ProfileViewAction, ProfileViewProps,
+};
+use crate::ui::settings_view::{render_settings_view, SettingsAction, SettingsViewProps};
+use crate::ui::theme::{
+    anim_bool, bold, ease_out_cubic, glass, lerp_color, regular, ui_text_primary,
+    ui_text_secondary, ERROR_RED,
+};
+use crate::ui::track_preview::{
+    playlist_row, render_collection_rows, CollectionAction, CollectionRow, TrackPreview,
+};
+use crate::ui::titlebar::{drag_area, right_controls_width, TITLEBAR_HEIGHT};
+use crate::ui::widgets::{
+    chip_toggle, effective_track_like, empty_state, finish_queue_drag, header_row, icon_button,
+    layout_mode_toggle, page_title, paint_scroll_edge_fade, paint_spinner, pill_button,
+    play_button, playlist_card, render_playlist_detail, render_track_context_menu,
+    render_tracks_in_layout, render_tracks_virtualized, track_row, RemoveTrackTarget,
+    TrackListActions, TrackRowAction, ITEM_RADIUS,
+};
+use crate::updater::{InstallChannel, UpdateInfo};
+use crate::waveform::WaveformCache;
+
+pub struct MainViewProps<'a> {
+    pub active_tab: NavTab,
+    pub settings_tab: &'a mut SettingsTab,
+    pub browser_tab: &'a mut LoginBrowserTab,
+    pub show_token: &'a mut bool,
+    pub now_playing_open: bool,
+    pub config: &'a mut AppConfig,
+    pub artwork: &'a mut ArtworkCache,
+    pub waveform: &'a mut WaveformCache,
+    pub user: Option<&'a User>,
+    pub token_input: &'a mut String,
+    pub eq_preset_name: &'a mut String,
+    pub auth_busy: bool,
+    pub auth_error: Option<&'a str>,
+    pub oauth_waiting_url: Option<&'a str>,
+    pub oauth_waiting_host: Option<&'a str>,
+    pub has_session_auth: bool,
+    pub web_boost_input: &'a mut String,
+    pub web_boost_busy: bool,
+    pub web_boost_error: Option<&'a str>,
+    pub discord_id_input: &'a mut String,
+    pub lyricsplus_mirror_input: &'a mut String,
+    pub gemini_key_input: &'a mut String,
+    pub output_devices: &'a [String],
+    pub cache_bytes: u64,
+    pub cache_tracks: usize,
+    pub lyrics_cache_bytes: u64,
+    pub lyrics_cache_tracks: usize,
+    pub cfg_path: &'a str,
+    pub data_dir: &'a str,
+    pub cache_path: &'a str,
+    pub crash_log_path: &'a str,
+    pub storage_mode: crate::paths::StorageMode,
+    pub current_track: Option<&'a Track>,
+    pub current_quality: Option<StreamQuality>,
+    pub snap: &'a PlaybackSnapshot,
+    pub buffering: bool,
+    pub play_mode: PlayMode,
+    pub drag_seek: &'a mut Option<f64>,
+    pub show_lyrics: &'a mut bool,
+    pub lyrics: Option<&'a TrackLyrics>,
+    pub lyrics_busy: bool,
+    pub lyrics_error: Option<&'a str>,
+    pub ai_lyrics_busy: bool,
+    pub discover_kind: &'a mut String,
+    pub discover_genre: &'a mut String,
+    pub discover_tracks: &'a [Track],
+    pub discover_playlists: &'a [Playlist],
+    pub discover_system_shelves: &'a [DiscoverShelf],
+    pub selected_discover_playlist: Option<&'a Playlist>,
+    pub discover_busy: bool,
+    pub discover_error: Option<&'a str>,
+    pub auth_session_gen: u64,
+    pub discover_rev: u64,
+    pub recent_history_rev: u64,
+    pub discover_shelves_cache: &'a mut DiscoverShelvesCache,
+    pub feed_items: &'a [FeedItem],
+    pub feed_filter: &'a mut FeedFilter,
+    pub feed_has_more: bool,
+    pub feed_busy: bool,
+    pub feed_error: Option<&'a str>,
+    pub import_open: &'a mut bool,
+    pub import_input: &'a mut String,
+    pub import_name: &'a mut String,
+    pub import_busy: bool,
+    pub import_progress: Option<(usize, usize)>,
+    pub import_error: Option<&'a str>,
+    pub search_query: &'a mut String,
+    pub search_mode: &'a mut SearchMode,
+    pub search_results: &'a [Track],
+    pub search_tracks_reset_scroll: &'a mut bool,
+    pub search_has_more: bool,
+    pub search_users: &'a [UserProfile],
+    pub search_users_reset_scroll: &'a mut bool,
+    pub search_users_has_more: bool,
+    pub search_busy: bool,
+    pub search_error: Option<&'a str>,
+    pub profile_view_open: bool,
+    pub active_profile: Option<&'a UserProfile>,
+    pub profile_tab: &'a mut ProfileTab,
+    pub profile_popular: &'a [Track],
+    pub profile_popular_cleared: bool,
+    pub profile_tracks: &'a [Track],
+    pub profile_tracks_has_more: bool,
+    pub profile_tracks_busy: bool,
+    pub profile_reposts: &'a [Track],
+    pub profile_reposts_has_more: bool,
+    pub profile_reposts_busy: bool,
+    pub profile_reposts_loaded: bool,
+    pub profile_playlists: &'a [Playlist],
+    pub profile_selected_playlist: Option<&'a Playlist>,
+    pub profile_likes: &'a [Track],
+    pub profile_likes_has_more: bool,
+    pub profile_likes_busy: bool,
+    pub profile_likes_loaded: bool,
+    pub profile_busy: bool,
+    pub profile_follow_busy: bool,
+    pub profile_error: Option<&'a str>,
+    pub likes_tracks: &'a [Track],
+    pub likes_rev: u64,
+    pub likes_filter: &'a mut String,
+    pub likes_filtered_cache: &'a mut LikesFilterCache,
+    pub likes_has_more: bool,
+    pub likes_busy: bool,
+    pub likes_error: Option<&'a str>,
+    pub playlists: &'a [Playlist],
+    pub selected_playlist: Option<&'a Playlist>,
+    pub can_delete_selected_playlist: bool,
+    pub playlists_busy: bool,
+    pub playlists_error: Option<&'a str>,
+    pub queue: &'a [Track],
+    pub queue_index: Option<usize>,
+    pub recent_history: &'a [Track],
+    pub queue_page_recent: &'a mut bool,
+    pub available_update: Option<&'a UpdateInfo>,
+    pub install_channel: InstallChannel,
+    pub update_check_busy: bool,
+    pub update_status_msg: Option<&'a str>,
+    pub scroll_to_close_behavior: &'a mut bool,
+    pub accent: Color32,
+    pub now_playing_t: f32,
+    pub dock_art_rect: Rect,
+    pub rail_clear_x: f32,
+    pub time: f64,
+    pub frameless: bool,
+}
+
+#[derive(Default)]
+pub struct MainViewAction {
+    pub submit_search: Option<String>,
+    pub clear_search: bool,
+    pub search_mode_changed: bool,
+    pub load_more_search: bool,
+    pub refresh_discover: bool,
+    pub refresh_feed: bool,
+    pub load_more_feed: bool,
+    pub open_discover_playlist: Option<Playlist>,
+    pub play_discover_playlist: Option<Playlist>,
+    pub close_discover_playlist: bool,
+    pub open_made_for_you: Option<MadeForYouMix>,
+    pub play_made_for_you: Option<MadeForYouMix>,
+    pub track_layout_changed: bool,
+    pub start_import_playlist: Option<(String, String)>,
+    pub play_track_in_list: Option<(usize, Vec<Track>)>,
+    pub play_track_in_list_at: Option<(usize, Vec<Track>, f64)>,
+    pub play_likes_index: Option<usize>,
+    pub play_likes_index_at: Option<(usize, f64)>,
+    pub toggle_play_pause: bool,
+    pub seek_current_secs: Option<f64>,
+    pub play_all_list: Option<Vec<Track>>,
+    pub play_shuffled_list: Option<Vec<Track>>,
+    pub play_queue_index: Option<usize>,
+    pub remove_queue_index: Option<usize>,
+    pub remove_list_track: Option<RemoveTrackTarget>,
+    pub shuffle_queue: bool,
+    pub clear_queue: bool,
+    pub clear_recent_history: bool,
+    pub export_wrapped: bool,
+    pub enqueue_track: Option<Track>,
+    pub play_next_track: Option<Track>,
+    pub move_queue_item: Option<(usize, isize)>,
+    pub toggle_like: Option<(u64, bool)>,
+    pub load_more_likes: bool,
+    pub refresh_likes: bool,
+    pub open_playlist: Option<u64>,
+    pub play_playlist: Option<u64>,
+    pub delete_imported_playlist: Option<u64>,
+    pub close_playlist: bool,
+    pub refresh_playlists: bool,
+    pub open_account_settings: bool,
+    pub start_browser_oauth: bool,
+    pub open_artist: Option<crate::ui::artist_links::ArtistTarget>,
+    pub copy_track_link: Option<String>,
+    pub profile: ProfileViewAction,
+    pub now_playing: NowPlayingAction,
+    pub settings: SettingsAction,
+}
+
+impl MainViewAction {
+    fn apply_track_list(&mut self, t: TrackListActions) {
+        if t.toggle_play_pause {
+            self.toggle_play_pause = true;
+        }
+        if t.seek_current_secs.is_some() {
+            self.seek_current_secs = t.seek_current_secs;
+        }
+        if t.play_track_in_list_at.is_some() {
+            self.play_track_in_list_at = t.play_track_in_list_at;
+        }
+        if t.play_track_in_list.is_some() {
+            self.play_track_in_list = t.play_track_in_list;
+        }
+        if t.toggle_like.is_some() {
+            self.toggle_like = t.toggle_like;
+        }
+        if t.enqueue_track.is_some() {
+            self.enqueue_track = t.enqueue_track;
+        }
+        if t.play_next_track.is_some() {
+            self.play_next_track = t.play_next_track;
+        }
+        if t.copy_track_link.is_some() {
+            self.copy_track_link = t.copy_track_link;
+        }
+        if t.open_artist.is_some() {
+            self.open_artist = t.open_artist;
+        }
+    }
+
+    fn apply_track_action(
+        &mut self,
+        track: &Track,
+        current_id: Option<u64>,
+        r: TrackRowAction,
+        make_queue: impl FnOnce() -> (usize, Vec<Track>),
+    ) {
+        let mut sink = TrackListActions::default();
+        sink.apply(track, current_id, r, make_queue);
+        self.apply_track_list(sink);
+    }
+
+    fn apply_shared_likes_action(
+        &mut self,
+        track: &Track,
+        current_id: Option<u64>,
+        orig_idx: usize,
+        mut r: TrackRowAction,
+    ) {
+        if !r.toggle_play_pause {
+            if let Some(secs) = r.resolved_seek_secs(track) {
+                if current_id != Some(track.id) {
+                    self.play_likes_index_at = Some((orig_idx, secs));
+                    r.seek_fraction = None;
+                    r.play = false;
+                }
+            } else if r.play {
+                self.play_likes_index = Some(orig_idx);
+                r.play = false;
+            }
+        }
+        self.apply_track_action(track, current_id, r, || (0, Vec::new()));
+    }
+
+    fn apply_playlist_detail(&mut self, d: crate::ui::widgets::PlaylistDetailAction) {
+        if d.layout_changed {
+            self.track_layout_changed = true;
+        }
+        if let Some(cid) = d.open_creator {
+            self.open_artist = Some(crate::ui::artist_links::ArtistTarget::ById(cid));
+        }
+        if let Some(list) = d.play_all {
+            self.play_track_in_list = Some((0, list));
+        }
+        if let Some(list) = d.play_shuffled {
+            self.play_shuffled_list = Some(list);
+        }
+        if d.toggle_play_pause {
+            self.toggle_play_pause = true;
+        }
+        if d.seek_current_secs.is_some() {
+            self.seek_current_secs = d.seek_current_secs;
+        }
+        if let Some(triple) = d.play_track_at_secs {
+            self.play_track_in_list_at = Some(triple);
+        }
+        if let Some(pair) = d.play_track_at {
+            self.play_track_in_list = Some(pair);
+        }
+        self.toggle_like = d.toggle_like;
+        self.enqueue_track = d.enqueue_track;
+        self.play_next_track = d.play_next_track;
+        self.copy_track_link = d.copy_track_link;
+        if let Some(aid) = d.open_artist {
+            self.open_artist = Some(aid);
+        }
+    }
+}
+
+pub fn render_main_view(ctx: &egui::Context, props: MainViewProps<'_>) -> MainViewAction {
+    let mut action = MainViewAction::default();
+    let screen = ctx.content_rect();
+
+    // Apple HIG Layer 1 (Content Layer): FULL-BLEED transparent CentralPanel spanning the entire
+    // window (`screen.left()..screen.right()`) so Discover horizontal shelves and track lists
+    // extend directly beneath the floating Order::Middle Liquid Glass Sidebar & Player Capsule.
+    let frame = egui::Frame::NONE.fill(Color32::TRANSPARENT);
+
+    egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+        let stage = screen;
+        ui.set_clip_rect(stage);
+
+        // Smooth animated zoom-up Now Playing sheet (keeps shared-element flying cover visible
+        // all the way to < 1 px of the Player Bar avatar slot before handing off cleanly)
+        if props.now_playing_open || props.now_playing_t > 0.004 {
+            let np_rect = Rect::from_min_max(
+                pos2(stage.left() + 14.0, stage.top() + 8.0),
+                pos2(stage.right() - 14.0, stage.bottom()),
+            );
+            let lyrics_sync_offset = props
+                .current_track
+                .map(|t| props.config.lyrics_offset_for(t.id))
+                .unwrap_or(0.0);
+            let mut np_ui = ui.new_child(egui::UiBuilder::new().max_rect(np_rect));
+            action.now_playing = render_now_playing(
+                &mut np_ui,
+                NowPlayingProps {
+                    artwork: props.artwork,
+                    waveform: props.waveform,
+                    current_track: props.current_track,
+                    current_quality: props.current_quality,
+                    snap: props.snap,
+                    buffering: props.buffering,
+                    play_mode: props.play_mode,
+                    drag_seek: props.drag_seek,
+                    show_remaining_time: &mut props.config.show_remaining_time,
+                    queue: props.queue,
+                    queue_index: props.queue_index,
+                    show_lyrics: props.show_lyrics,
+                    karaoke_lyrics: props.config.karaoke_lyrics,
+                    lyrics_style: props.config.lyrics_style,
+                    lyrics_sync_offset,
+                    playback_speed: props.config.playback_speed,
+                    enable_lyrics: props.config.enable_lyrics,
+                    enable_radio: props.config.enable_radio,
+                    lyrics: props.lyrics,
+                    lyrics_busy: props.lyrics_busy,
+                    lyrics_error: props.lyrics_error,
+                    ai_lyrics_busy: props.ai_lyrics_busy,
+                    compact_rows: props.config.compact_rows,
+                    accent: crate::ui::theme::dark_surface_accent(
+                        props.config.accent_mode,
+                        props.accent,
+                    ),
+                    time: props.time,
+                    slide_t: props.now_playing_t,
+                    dock_art_rect: props.dock_art_rect,
+                    frameless: props.frameless,
+                    lang: props.config.language,
+                },
+            );
+            return;
+        }
+
+        // Frameless top drag strip across the top of the content area (excluding top-right controls)
+        let right_win_w = right_controls_width(props.frameless);
+        drag_area(
+            ui,
+            Rect::from_min_size(
+                stage.min,
+                vec2(
+                    (stage.width() - right_win_w - 8.0).max(80.0),
+                    TITLEBAR_HEIGHT,
+                ),
+            ),
+            "main_top",
+            props.frameless,
+        );
+
+        // ── Smooth Page-Enter Slide Transition on Top-Level Tab / Playlist / Profile Change
+        // Note: `*props.settings_tab` is deliberately excluded so clicking categories inside
+        // Settings NEVER jolts the outer container or the stationary Settings left sidebar.
+        let page_key = (
+            if props.profile_view_open {
+                250u8
+            } else {
+                props.active_tab as u8
+            },
+            if props.profile_view_open {
+                props
+                    .profile_selected_playlist
+                    .map(|p| p.id)
+                    .or_else(|| props.active_profile.map(|p| p.id))
+            } else {
+                props
+                    .selected_discover_playlist
+                    .map(|p| p.id)
+                    .or_else(|| props.selected_playlist.map(|p| p.id))
+            },
+            if props.profile_view_open {
+                *props.profile_tab as u8
+            } else {
+                0u8
+            },
+        );
+        let slide_y = if !props.config.enable_backdrop_effects {
+            0.0
+        } else {
+            let key_id = Id::new("motly_page_key");
+            let time_id = Id::new("motly_page_t0");
+            let changed = ctx.data_mut(|d| {
+                let prev = d.get_temp::<(u8, Option<u64>, u8)>(key_id);
+                if prev != Some(page_key) {
+                    d.insert_temp(key_id, page_key);
+                    d.insert_temp(time_id, props.time);
+                    true
+                } else {
+                    false
+                }
+            });
+            let t0 = ctx.data(|d| d.get_temp::<f64>(time_id).unwrap_or(props.time - 1.0));
+            let elapsed = ((props.time - t0) / 0.18).clamp(0.0, 1.0) as f32;
+            if changed || elapsed < 1.0 {
+                ctx.request_repaint();
+            }
+            let eased = ease_out_cubic(if changed { 0.0 } else { elapsed });
+            (1.0 - eased) * 6.0
+        };
+
+        // ── Main Scrollable Page Body ────────────────────────────────────────
+        // - ALL pages (Discover Home, Track lists, Settings, Profile) are permanently anchored to
+        //   the fixed compact rail margin (`rail_clear_x`) so expanding/collapsing the Liquid Glass
+        //   Sidebar NEVER shifts Home or any list underneath.
+        // - Discover Home still spans full-bleed horizontally so shelf cards scroll directly behind
+        //   both the rail and the expanded Liquid Glass Sidebar.
+        let is_discover_home = !props.profile_view_open
+            && props.active_tab == NavTab::Discover
+            && props.selected_discover_playlist.is_none();
+        let top_inset: f32 = if props.frameless { 54.0 } else { 18.0 };
+        let rail_left = props.rail_clear_x.clamp(
+            stage.left() + 18.0,
+            (stage.right() - 280.0).max(stage.left() + 18.0),
+        );
+        let discover_left_inset =
+            (rail_left - stage.left()).clamp(22.0, (stage.width() - 320.0).max(22.0));
+        let body_rect = if is_discover_home {
+            Rect::from_min_max(
+                // The greeting sits a little higher than the titles of the other pages.
+                pos2(
+                    stage.left(),
+                    stage.top() + top_inset.min(DISCOVER_TOP) + slide_y,
+                ),
+                stage.max,
+            )
+        } else {
+            Rect::from_min_max(
+                pos2(rail_left, stage.top() + top_inset + slide_y),
+                pos2(stage.right() - 18.0, stage.bottom()),
+            )
+        };
+        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+        let current_id = props.current_track.map(|t| t.id);
+        let is_playing = props.snap.is_playing;
+        let position_secs = props.snap.position_secs;
+        let compact = props.config.compact_rows;
+        let lang = props.config.language;
+
+        if props.profile_view_open {
+            action.profile = render_profile_view(
+                &mut body,
+                ProfileViewProps {
+                    profile: props.active_profile,
+                    loading: props.profile_busy,
+                    error: props.profile_error,
+                    active_tab: props.profile_tab,
+                    popular: props.profile_popular,
+                    popular_cleared: props.profile_popular_cleared,
+                    tracks: props.profile_tracks,
+                    tracks_has_more: props.profile_tracks_has_more,
+                    tracks_busy: props.profile_tracks_busy,
+                    reposts: props.profile_reposts,
+                    reposts_has_more: props.profile_reposts_has_more,
+                    reposts_busy: props.profile_reposts_busy,
+                    reposts_loaded: props.profile_reposts_loaded,
+                    playlists: props.profile_playlists,
+                    selected_playlist: props.profile_selected_playlist,
+                    playlists_busy: props.playlists_busy || props.profile_busy,
+                    likes: props.profile_likes,
+                    likes_has_more: props.profile_likes_has_more,
+                    likes_busy: props.profile_likes_busy,
+                    likes_loaded: props.profile_likes_loaded,
+                    current_user_id: props.user.map(|u| u.id),
+                    follow_busy: props.profile_follow_busy,
+                    current_track_id: current_id,
+                    is_playing,
+                    active_pos_secs: position_secs,
+                    compact_rows: compact,
+                    track_layout: &mut props.config.track_layout,
+                    artwork: props.artwork,
+                    waveform: props.waveform,
+                    accent: props.accent,
+                    time: props.time,
+                    lang,
+                },
+            );
+            if action.profile.layout_changed {
+                action.track_layout_changed = true;
+            }
+        } else {
+            match props.active_tab {
+                NavTab::Discover => render_discover_tab(
+                    &mut body,
+                    props.user,
+                    discover_left_inset,
+                    right_win_w,
+                    props.discover_kind,
+                    props.discover_genre,
+                    props.discover_tracks,
+                    props.discover_playlists,
+                    props.discover_system_shelves,
+                    props.recent_history,
+                    props.likes_tracks,
+                    (
+                        lang,
+                        props.auth_session_gen,
+                        props.discover_rev,
+                        props.recent_history_rev,
+                        props.likes_rev,
+                    ),
+                    props.discover_shelves_cache,
+                    props.selected_discover_playlist,
+                    props.playlists_busy,
+                    props.discover_busy,
+                    props.discover_error,
+                    current_id,
+                    is_playing,
+                    position_secs,
+                    compact,
+                    &mut props.config.track_layout,
+                    props.artwork,
+                    props.waveform,
+                    props.accent,
+                    props.time,
+                    lang,
+                    &mut action,
+                ),
+                NavTab::Following => {
+                    let fa = render_following_view(
+                        &mut body,
+                        props.user.is_some(),
+                        props.feed_items,
+                        props.feed_filter,
+                        props.feed_has_more,
+                        props.feed_busy,
+                        props.feed_error,
+                        current_id,
+                        is_playing,
+                        position_secs,
+                        compact,
+                        &mut props.config.track_layout,
+                        props.artwork,
+                        props.waveform,
+                        props.accent,
+                        props.time,
+                        lang,
+                    );
+                    if fa.layout_changed {
+                        action.track_layout_changed = true;
+                    }
+                    action.apply_track_list(fa.track);
+                    if let Some(idx) = fa.remove_item_index {
+                        action.remove_list_track = Some(RemoveTrackTarget::FollowingFeed(idx));
+                    }
+                    if fa.open_sign_in {
+                        action.open_account_settings = true;
+                    }
+                    if fa.refresh {
+                        action.refresh_feed = true;
+                    }
+                    if fa.load_more {
+                        action.load_more_feed = true;
+                    }
+                }
+                NavTab::Search => render_search_tab(
+                    &mut body,
+                    props.search_query,
+                    props.search_mode,
+                    props.search_results,
+                    props.search_tracks_reset_scroll,
+                    props.search_has_more,
+                    props.search_users,
+                    props.search_users_reset_scroll,
+                    props.search_users_has_more,
+                    props.recent_history,
+                    props.search_busy,
+                    props.search_error,
+                    current_id,
+                    is_playing,
+                    position_secs,
+                    compact,
+                    &mut props.config.track_layout,
+                    props.artwork,
+                    props.waveform,
+                    props.accent,
+                    props.time,
+                    lang,
+                    &mut action,
+                ),
+                NavTab::Likes => render_likes_tab(
+                    &mut body,
+                    props.user,
+                    props.likes_tracks,
+                    props.likes_rev,
+                    props.likes_filter,
+                    props.likes_filtered_cache,
+                    props.likes_has_more,
+                    props.likes_busy,
+                    props.likes_error,
+                    current_id,
+                    is_playing,
+                    position_secs,
+                    compact,
+                    &mut props.config.track_layout,
+                    props.artwork,
+                    props.waveform,
+                    props.accent,
+                    props.time,
+                    lang,
+                    &mut action,
+                ),
+                NavTab::Playlists => render_playlists_tab(
+                    &mut body,
+                    props.user,
+                    props.playlists,
+                    props.selected_playlist,
+                    props.can_delete_selected_playlist,
+                    props.playlists_busy,
+                    props.playlists_error,
+                    props.config.enable_playlist_import,
+                    props.import_open,
+                    props.import_input,
+                    props.import_name,
+                    props.import_busy,
+                    props.import_progress,
+                    props.import_error,
+                    current_id,
+                    is_playing,
+                    position_secs,
+                    compact,
+                    &mut props.config.track_layout,
+                    props.artwork,
+                    props.waveform,
+                    props.accent,
+                    props.time,
+                    lang,
+                    &mut action,
+                ),
+                NavTab::Queue => render_queue_tab(
+                    &mut body,
+                    props.queue,
+                    props.queue_index,
+                    props.recent_history,
+                    props.queue_page_recent,
+                    is_playing,
+                    compact,
+                    props.artwork,
+                    props.accent,
+                    props.time,
+                    lang,
+                    &mut action,
+                ),
+                NavTab::Settings => {
+                    action.settings = render_settings_view(
+                        &mut body,
+                        SettingsViewProps {
+                            active_tab: props.settings_tab,
+                            browser_tab: props.browser_tab,
+                            show_token: props.show_token,
+                            config: props.config,
+                            output_devices: props.output_devices,
+                            cache_bytes: props.cache_bytes,
+                            cache_tracks: props.cache_tracks,
+                            user: props.user,
+                            token_input: props.token_input,
+                            eq_preset_name: props.eq_preset_name,
+                            auth_busy: props.auth_busy,
+                            auth_error: props.auth_error,
+                            oauth_waiting_url: props.oauth_waiting_url,
+                            oauth_waiting_host: props.oauth_waiting_host,
+                            has_session_auth: props.has_session_auth,
+                            web_boost_input: props.web_boost_input,
+                            web_boost_busy: props.web_boost_busy,
+                            web_boost_error: props.web_boost_error,
+                            discord_id_input: props.discord_id_input,
+                            lyricsplus_mirror_input: props.lyricsplus_mirror_input,
+                            gemini_key_input: props.gemini_key_input,
+                            lyrics_cache_bytes: props.lyrics_cache_bytes,
+                            lyrics_cache_tracks: props.lyrics_cache_tracks,
+                            cfg_path: props.cfg_path,
+                            data_dir: props.data_dir,
+                            cache_path: props.cache_path,
+                            crash_log_path: props.crash_log_path,
+                            storage_mode: props.storage_mode,
+                            available_update: props.available_update,
+                            install_channel: props.install_channel,
+                            update_check_busy: props.update_check_busy,
+                            update_status_msg: props.update_status_msg,
+                            scroll_to_close_behavior: props.scroll_to_close_behavior,
+                            accent: props.accent,
+                            time: props.time,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Apple HIG soft scroll-edge feathers at top & bottom edges of the Content Layer
+        // (paints right before Order::Middle floating Player Capsule captures FBO 0).
+        paint_scroll_edge_fade(
+            ui.painter(),
+            Rect::from_min_max(stage.min, pos2(stage.right(), stage.top() + 20.0)),
+            true,
+            0.16,
+        );
+        paint_scroll_edge_fade(
+            ui.painter(),
+            Rect::from_min_max(pos2(stage.left(), stage.bottom() - 36.0), stage.max),
+            false,
+            0.24,
+        );
+    });
+
+    action
+}
+
+/// Search box under a page title, the same on every page. Returns the text field and the center of
+/// the free place at its right end.
+fn page_search_field(ui: &mut Ui, id: Id, text: &mut String, hint: &str) -> (egui::Response, Pos2) {
+    let width = ui.available_width().clamp(160.0, 340.0);
+    let (rect, click) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    let h = anim_bool(ui.ctx(), id.with("focus"), focused, 0.16);
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(ITEM_RADIUS),
+        glass(0.065 + 0.045 * h),
+    );
+    paint_lucide(
+        ui.ctx(),
+        ui.painter(),
+        LUCIDE_SEARCH,
+        pos2(rect.left() + 17.0, rect.center().y),
+        15.0,
+        lerp_color(ui_text_secondary(), ui_text_primary(), h),
+    );
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + 34.0, rect.top()),
+        pos2(rect.right() - 34.0, rect.bottom()),
+    );
+    // A child keeps the field from moving the row's cursor, so neighbours stay aligned.
+    let builder = egui::UiBuilder::new()
+        .max_rect(inner)
+        .layout(egui::Layout::left_to_right(egui::Align::Center));
+    let edit = ui.new_child(builder).add(
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(false)
+            .desired_width(inner.width())
+            .font(regular(13.0))
+            .text_color(ui_text_primary())
+            .hint_text(
+                egui::RichText::new(hint)
+                    .font(regular(13.0))
+                    .color(ui_text_secondary()),
+            ),
+    );
+    if click.on_hover_cursor(CursorIcon::Text).clicked() {
+        edit.request_focus();
+    }
+    (edit, pos2(rect.right() - 18.0, rect.center().y))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_search_tab(
+    ui: &mut Ui,
+    search_query: &mut String,
+    mode: &mut SearchMode,
+    results: &[Track],
+    tracks_reset_scroll: &mut bool,
+    has_more: bool,
+    user_results: &[UserProfile],
+    users_reset_scroll: &mut bool,
+    user_has_more: bool,
+    recent_history: &[Track],
+    busy: bool,
+    error: Option<&str>,
+    current_id: Option<u64>,
+    is_playing: bool,
+    active_pos_secs: f64,
+    compact: bool,
+    track_layout: &mut TrackLayout,
+    artwork: &mut ArtworkCache,
+    waveform: &mut WaveformCache,
+    accent: Color32,
+    time: f64,
+    lang: Language,
+    action: &mut MainViewAction,
+) {
+    let s = tr(lang);
+
+    let users = *mode == SearchMode::Users;
+    // Recently played songs fill the page until something is searched.
+    let recent = !users && results.is_empty() && !busy && !recent_history.is_empty();
+    let shown: &[Track] = if recent { recent_history } else { results };
+    header_row(ui, false, |ui| {
+        let count = if users {
+            (!user_results.is_empty()).then(|| user_results.len().to_string())
+        } else {
+            (!results.is_empty()).then(|| tracks_count(lang, results.len()))
+        };
+        page_title(ui, s.nav_search, count);
+        if users || shown.is_empty() {
+            return;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if layout_mode_toggle(ui, track_layout, accent, lang) {
+                action.track_layout_changed = true;
+            }
+            ui.add_space(6.0);
+            if recent && icon_button(ui, LUCIDE_TRASH, s.clear_history_btn).clicked() {
+                action.clear_recent_history = true;
+            }
+            if icon_button(ui, LUCIDE_SHUFFLE, s.shuffle_btn).clicked() {
+                action.play_shuffled_list = Some(shown.to_vec());
+            }
+            if play_button(ui, s.play_all).clicked() {
+                if recent {
+                    action.play_track_in_list = Some((0, shown.to_vec()));
+                } else {
+                    action.play_all_list = Some(shown.to_vec());
+                }
+            }
+        });
+    });
+    ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let edit_id = Id::new("motly_search_page_input");
+        let (edit, icon_c) = page_search_field(ui, edit_id, search_query, s.search_placeholder);
+        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let q = search_query.trim().to_string();
+            if !q.is_empty() {
+                action.submit_search = Some(q);
+            }
+        }
+        if busy {
+            paint_spinner(ui.painter(), icon_c, 6.5, time, accent);
+        } else if !search_query.is_empty() {
+            let xresp = ui
+                .interact(
+                    Rect::from_center_size(icon_c, Vec2::splat(28.0)),
+                    Id::new("motly_search_page_clear"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(s.search_clear);
+            if xresp.hovered() {
+                ui.painter().circle_filled(icon_c, 12.0, glass(0.12));
+            }
+            paint_lucide(
+                ui.ctx(),
+                ui.painter(),
+                LUCIDE_X,
+                icon_c,
+                13.0,
+                ui_text_secondary(),
+            );
+            if xresp.clicked() {
+                search_query.clear();
+                action.clear_search = true;
+                edit.request_focus();
+            }
+        }
+        for (label, tab) in [
+            (s.search_tab_tracks, SearchMode::Tracks),
+            (s.search_tab_users, SearchMode::Users),
+        ] {
+            if chip_toggle(ui, label, *mode == tab).clicked() && *mode != tab {
+                *mode = tab;
+                action.search_mode_changed = true;
+            }
+        }
+    });
+    ui.add_space(8.0);
+
+    if let Some(err) = error {
+        ui.label(
+            egui::RichText::new(err)
+                .font(regular(13.0))
+                .color(ERROR_RED),
+        );
+        ui.add_space(6.0);
+    }
+
+    if *mode == SearchMode::Users {
+        if user_results.is_empty() {
+            if busy {
+                ui.add_space(48.0);
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                    paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
+                });
+            } else {
+                empty_state(ui, s.search_users_empty_title, s.search_users_empty_sub);
+            }
+            return;
+        }
+
+        let users_sa = reset_vertical_scroll_if_needed(
+            ui,
+            "motly_search_users_scroll",
+            users_reset_scroll,
+            ScrollArea::vertical()
+                .id_salt("motly_search_users_scroll")
+                .auto_shrink([false, false]),
+        );
+        users_sa.show(ui, |ui| {
+            let gap = 14.0;
+            let avail = ui.available_width().max(220.0);
+            let cols = ((avail + gap) / 186.0).floor().max(1.0) as usize;
+            let card_w = ((avail - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(150.0);
+            for chunk in user_results.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for u in chunk {
+                        if user_card(ui, u, card_w, artwork, accent, lang) {
+                            action.open_artist =
+                                Some(crate::ui::artist_links::ArtistTarget::ById(u.id));
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+            }
+            if user_has_more {
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| {
+                    if pill_button(
+                        ui,
+                        if busy { s.loading } else { s.load_more },
+                        false,
+                        accent,
+                    )
+                    .clicked()
+                        && !busy
+                    {
+                        action.load_more_search = true;
+                    }
+                });
+            }
+            ui.add_space(FLOATING_BAR_CLEARANCE);
+        });
+        return;
+    }
+
+    if results.is_empty() {
+        if busy {
+            ui.add_space(48.0);
+            ui.vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
+            });
+        } else if !recent_history.is_empty() {
+            ui.label(
+                egui::RichText::new(s.queue_tab_recent)
+                    .font(bold(17.5))
+                    .color(ui_text_primary()),
+            );
+            ui.add_space(6.0);
+
+            ScrollArea::vertical()
+                .id_salt("motly_search_recent_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let list = render_tracks_in_layout(
+                        ui,
+                        "sr_rec",
+                        *track_layout,
+                        recent_history,
+                        current_id,
+                        is_playing,
+                        active_pos_secs,
+                        compact,
+                        artwork,
+                        waveform,
+                        accent,
+                        time,
+                        lang,
+                    );
+                    if let Some((i, r)) = list {
+                        if let Some(t) = recent_history.get(i) {
+                            if r.remove {
+                                action.remove_list_track =
+                                    Some(RemoveTrackTarget::RecentHistory(i));
+                            }
+                            action.apply_track_action(t, current_id, r, || {
+                                (i, recent_history.to_vec())
+                            });
+                        }
+                    }
+                    ui.add_space(FLOATING_BAR_CLEARANCE);
+                });
+        } else {
+            empty_state(
+                ui,
+                s.search_empty_title,
+                &crate::i18n::keys(s.search_empty_sub),
+            );
+        }
+        return;
+    }
+
+    let tracks_sa = reset_vertical_scroll_if_needed(
+        ui,
+        "motly_search_scroll",
+        tracks_reset_scroll,
+        ScrollArea::vertical()
+            .id_salt("motly_search_scroll")
+            .auto_shrink([false, false]),
+    );
+    tracks_sa.show(ui, |ui| {
+        let list = render_tracks_in_layout(
+            ui,
+            "sr",
+            *track_layout,
+            results,
+            current_id,
+            is_playing,
+            active_pos_secs,
+            compact,
+            artwork,
+            waveform,
+            accent,
+            time,
+            lang,
+        );
+        if let Some((i, r)) = list {
+            if let Some(t) = results.get(i) {
+                if r.remove {
+                    action.remove_list_track = Some(RemoveTrackTarget::Search(i));
+                }
+                action.apply_track_action(t, current_id, r, || (0, vec![t.clone()]));
+            }
+        }
+        if has_more {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                if pill_button(
+                    ui,
+                    if busy { s.loading } else { s.load_more },
+                    false,
+                    accent,
+                )
+                .clicked()
+                    && !busy
+                {
+                    action.load_more_search = true;
+                }
+            });
+        }
+        ui.add_space(FLOATING_BAR_CLEARANCE);
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_likes_tab(
+    ui: &mut Ui,
+    user: Option<&User>,
+    tracks: &[Track],
+    likes_rev: u64,
+    filter: &mut String,
+    cache: &mut LikesFilterCache,
+    has_more: bool,
+    busy: bool,
+    error: Option<&str>,
+    current_id: Option<u64>,
+    is_playing: bool,
+    active_pos_secs: f64,
+    compact: bool,
+    track_layout: &mut TrackLayout,
+    artwork: &mut ArtworkCache,
+    waveform: &mut WaveformCache,
+    accent: Color32,
+    time: f64,
+    lang: Language,
+    action: &mut MainViewAction,
+) {
+    let s = tr(lang);
+    if user.is_none() {
+        empty_state(ui, s.likes_signin_title, s.likes_signin_sub);
+        ui.add_space(10.0);
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                if pill_button(ui, s.signin_with_soundcloud, true, accent).clicked() {
+                    action.start_browser_oauth = true;
+                }
+                if pill_button(ui, s.account_settings_btn, false, accent).clicked() {
+                    action.open_account_settings = true;
+                }
+            });
+        });
+        return;
+    }
+
+    header_row(ui, false, |ui| {
+        page_title(ui, s.likes_title, Some(tracks_count(lang, tracks.len())));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if layout_mode_toggle(ui, track_layout, accent, lang) {
+                action.track_layout_changed = true;
+            }
+            ui.add_space(6.0);
+            let rresp = icon_button(ui, LUCIDE_REFRESH, s.likes_refresh_tip);
+            if rresp.clicked() && !busy {
+                action.refresh_likes = true;
+            }
+
+            if !tracks.is_empty() {
+                if icon_button(ui, LUCIDE_SHUFFLE, s.shuffle_btn).clicked() {
+                    action.play_shuffled_list = Some(tracks.to_vec());
+                }
+                if play_button(ui, s.play_btn).clicked() {
+                    action.play_likes_index = Some(0);
+                }
+            }
+        });
+    });
+
+    ui.add_space(8.0);
+    let filter_id = Id::new("motly_likes_filter_input");
+    page_search_field(ui, filter_id, filter, s.likes_filter_hint);
+    if let Some(err) = error {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(err)
+                .font(regular(13.0))
+                .color(ERROR_RED),
+        );
+    }
+    ui.add_space(8.0);
+
+    // Recompute only when raw filter string or likes list revision changes (zero alloc on idle frames,
+    // and zero per-track heap allocation when filtering ASCII queries).
+    let valid = cache
+        .as_ref()
+        .is_some_and(|(f, rev, _)| f == filter && *rev == likes_rev);
+    if !valid {
+        let needle = filter.trim().to_lowercase();
+        let needle_ascii = needle.is_ascii();
+        let new_indices: Vec<usize> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                needle.is_empty()
+                    || matches_filter(&t.title, &needle, needle_ascii)
+                    || matches_filter(&t.artist, &needle, needle_ascii)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        *cache = Some((filter.clone(), likes_rev, new_indices));
+    }
+    let visible_indices: &[usize] = cache.as_ref().map(|(_, _, v)| v.as_slice()).unwrap_or(&[]);
+
+    if visible_indices.is_empty() {
+        if busy {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
+            });
+        } else {
+            empty_state(ui, s.likes_empty_match_title, s.likes_empty_match_sub);
+        }
+        return;
+    }
+
+    let load_more_label = has_more.then_some(if busy { s.loading } else { s.load_more_likes });
+    let virt = render_tracks_virtualized(
+        ui,
+        *track_layout,
+        "motly_likes_virt_scroll",
+        "lk_virt",
+        visible_indices.len(),
+        |display_idx| {
+            visible_indices
+                .get(display_idx)
+                .and_then(|&orig_idx| tracks.get(orig_idx))
+                .map(|t| (t, None, None))
+        },
+        current_id,
+        is_playing,
+        active_pos_secs,
+        compact,
+        artwork,
+        waveform,
+        accent,
+        time,
+        lang,
+        load_more_label,
+        busy,
+    );
+    if let Some((display_idx, r)) = virt.hit {
+        if let Some((orig_idx, track)) = visible_indices
+            .get(display_idx)
+            .and_then(|&orig_idx| tracks.get(orig_idx).map(|track| (orig_idx, track)))
+        {
+            if r.remove {
+                action.remove_list_track = Some(RemoveTrackTarget::Likes(orig_idx));
+            }
+            if filter.trim().is_empty() && visible_indices.len() == tracks.len() {
+                action.apply_shared_likes_action(track, current_id, orig_idx, r);
+            } else {
+                action.apply_track_action(track, current_id, r, || {
+                    let list: Vec<Track> = visible_indices
+                        .iter()
+                        .filter_map(|&i| tracks.get(i).cloned())
+                        .collect();
+                    (display_idx, list)
+                });
+            }
+        }
+    }
+    let auto_load_more =
+        virt.near_bottom && has_more && !busy && error.is_none() && filter.trim().is_empty();
+    if virt.load_more_clicked || auto_load_more {
+        action.load_more_likes = true;
+    }
+}
+
+/// Titled block beside the sidebar on the Discover page.
+fn indented_section<R>(
+    ui: &mut Ui,
+    left_inset: f32,
+    title: &str,
+    subtitle: Option<&str>,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let width = (ui.available_width() - left_inset - DISCOVER_RIGHT_PAD).max(260.0);
+    let inner = ui
+        .horizontal(|ui| {
+            ui.add_space(left_inset);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                shelf_heading(ui, title, subtitle);
+                ui.add_space(6.0);
+                content(ui)
+            })
+            .inner
+        })
+        .inner;
+    ui.add_space(14.0);
+    inner
+}
+
+/// Right margin of the Discover page, matching the other pages.
+const DISCOVER_RIGHT_PAD: f32 = 18.0;
+/// The greeting row starts this far below the top of the window.
+const DISCOVER_TOP: f32 = 30.0;
+
+#[allow(clippy::too_many_arguments)]
+fn render_discover_mix_shelf(
+    ui: &mut Ui,
+    shelf_idx: usize,
+    shelf: &DiscoverShelf,
+    header_left_inset: f32,
+    peek_under_sidebar_px: f32,
+    layout: TrackLayout,
+    artwork: &mut ArtworkCache,
+    accent: Color32,
+    lang: Language,
+    action: &mut MainViewAction,
+) {
+    let shelf_id = ("disc_shelf", shelf_idx, shelf.title.as_str());
+    if layout != TrackLayout::Grid {
+        let mixes: Vec<&MadeForYouMix> = shelf
+            .items
+            .iter()
+            .filter(|mix| {
+                mix.system_urn.is_some() || mix.playlist_id.is_some() || !mix.seed_tracks.is_empty()
+            })
+            .collect();
+        let picked = indented_section(
+            ui,
+            header_left_inset,
+            &shelf.title,
+            shelf.subtitle.as_deref(),
+            |ui| {
+                let row = |i: usize| CollectionRow {
+                    title: &mixes[i].title,
+                    subtitle: mixes[i].subtitle.as_str().into(),
+                    cover: mixes[i].artwork_url.as_deref(),
+                };
+                let count = mixes.len();
+                render_collection_rows(
+                    ui, shelf_id, layout, true, count, row, artwork, accent, lang,
+                )
+            },
+        );
+        match picked {
+            Some(CollectionAction::Play(i)) => action.play_made_for_you = Some(mixes[i].clone()),
+            Some(CollectionAction::Open(i)) => action.open_made_for_you = Some(mixes[i].clone()),
+            None => {}
+        }
+        return;
+    }
+    render_horizontal_shelf(
+        ui,
+        shelf_id,
+        &shelf.title,
+        shelf.subtitle.as_deref(),
+        header_left_inset,
+        peek_under_sidebar_px,
+        accent,
+        |ui| {
+            for (idx, mix) in shelf.items.iter().enumerate() {
+                if mix.system_urn.is_none()
+                    && mix.playlist_id.is_none()
+                    && mix.seed_tracks.is_empty()
+                {
+                    continue;
+                }
+                let (open, play, _) = web_shelf_card(
+                    ui,
+                    ("mfy_card", shelf_idx, idx),
+                    SHELF_CARD_W,
+                    &mix.title,
+                    &mix.subtitle,
+                    mix.artwork_url.as_deref(),
+                    false,
+                    artwork,
+                );
+                if play {
+                    action.play_made_for_you = Some(mix.clone());
+                } else if open {
+                    action.open_made_for_you = Some(mix.clone());
+                }
+            }
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_discover_tab(
+    ui: &mut Ui,
+    user: Option<&User>,
+    left_inset: f32,
+    controls_w: f32,
+    kind: &mut String,
+    genre: &mut String,
+    tracks: &[Track],
+    discover_playlists: &[Playlist],
+    discover_system_shelves: &[DiscoverShelf],
+    recent_history: &[Track],
+    likes_tracks: &[Track],
+    shelves_cache_key: DiscoverShelvesCacheKey,
+    discover_shelves_cache: &mut DiscoverShelvesCache,
+    selected_discover_playlist: Option<&Playlist>,
+    pl_tracks_busy: bool,
+    busy: bool,
+    error: Option<&str>,
+    current_id: Option<u64>,
+    is_playing: bool,
+    active_pos_secs: f64,
+    compact: bool,
+    track_layout: &mut TrackLayout,
+    artwork: &mut ArtworkCache,
+    waveform: &mut WaveformCache,
+    accent: Color32,
+    time: f64,
+    lang: Language,
+    action: &mut MainViewAction,
+) {
+    let s = tr(lang);
+    let title = match lang {
+        Language::Vietnamese => "Khám phá âm nhạc",
+        Language::German => "Entdecken",
+        Language::Russian => "Обзор",
+        Language::Spanish => "Explorar",
+        Language::ChineseSimplified => "发现音乐",
+        Language::English => "Discover",
+    };
+
+    if let Some(pl) = selected_discover_playlist {
+        let d = render_playlist_detail(
+            ui,
+            title,
+            pl,
+            false,
+            pl_tracks_busy,
+            current_id,
+            is_playing,
+            active_pos_secs,
+            compact,
+            track_layout,
+            artwork,
+            waveform,
+            accent,
+            time,
+            lang,
+        );
+        if d.back {
+            action.close_discover_playlist = true;
+        }
+        if let Some(idx) = d.remove_track_index {
+            action.remove_list_track = Some(RemoveTrackTarget::DiscoverPlaylist(idx));
+        }
+        action.apply_playlist_detail(d);
+        return;
+    }
+
+    let greeting = match user {
+        Some(u) => format!("{}, {}", day_greeting(lang), u.username),
+        None => day_greeting(lang).to_string(),
+    };
+
+    let full_w = ui.available_width().max(320.0);
+    let content_w = (full_w - left_inset - DISCOVER_RIGHT_PAD).max(260.0);
+    let peek_px = if left_inset > 150.0 { 76.0 } else { 0.0 };
+
+    // PureTune airy greeting header (indented right beside the Liquid Glass Sidebar)
+    ui.horizontal(|ui| {
+        ui.add_space(left_inset);
+        ui.vertical(|ui| {
+            ui.set_width(content_w);
+            header_row(ui, false, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                // The window buttons reach down into this row, so the text stops short of them.
+                let greeting_w = (ui.available_width() - controls_w - 48.0).max(120.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(greeting_w);
+                    let text = egui::RichText::new(&greeting)
+                        .font(bold(24.0))
+                        .color(ui_text_primary());
+                    ui.add(egui::Label::new(text).truncate());
+                });
+                let rresp = icon_button(ui, LUCIDE_REFRESH, s.feed_refresh_btn);
+                if rresp.clicked() && !busy {
+                    action.refresh_discover = true;
+                }
+            });
+
+            if let Some(err) = error {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(err)
+                        .font(regular(13.0))
+                        .color(ERROR_RED),
+                );
+            }
+        });
+    });
+    ui.add_space(10.0);
+
+    let cache_hit = discover_shelves_cache
+        .as_ref()
+        .is_some_and(|(k, _)| *k == shelves_cache_key);
+    if !cache_hit {
+        *discover_shelves_cache = Some((
+            shelves_cache_key,
+            build_discover_shelves(
+                lang,
+                discover_system_shelves,
+                recent_history,
+                likes_tracks,
+                tracks,
+            ),
+        ));
+    }
+    let discover_shelves: &[DiscoverShelf] = discover_shelves_cache
+        .as_ref()
+        .map_or(&[], |(_, shelves)| shelves.as_slice());
+    let recent_slice = &recent_history[..recent_history.len().min(15)];
+    let has_shelves = !discover_shelves.is_empty() || !recent_slice.is_empty();
+
+    if tracks.is_empty() && !has_shelves {
+        if busy {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
+            });
+        } else {
+            empty_state(
+                ui,
+                title,
+                match lang {
+                    Language::Vietnamese => "Bấm làm mới để tải bảng xếp hạng SoundCloud.",
+                    Language::German => "Klicke auf Aktualisieren, um SoundCloud-Charts zu laden.",
+                    Language::Russian => "Нажмите «Обновить», чтобы загрузить чарты SoundCloud.",
+                    Language::Spanish => "Pulsa actualizar para cargar las listas de SoundCloud.",
+                    Language::ChineseSimplified => "点击刷新以加载 SoundCloud 榜单。",
+                    Language::English => "Click refresh to load SoundCloud charts.",
+                },
+            );
+        }
+        return;
+    }
+
+    let preview = |layout: TrackLayout| TrackPreview {
+        layout,
+        current_id,
+        is_playing,
+        active_pos_secs,
+        compact,
+        accent,
+        time,
+        lang,
+    };
+    // One scroll position for every chart filter, so choosing one leaves the page where it is.
+    let mut charts_y = 0.0;
+    let mut out = ScrollArea::vertical()
+        .id_salt("motly_discover_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let content_top = ui.min_rect().top();
+            // 0. Signature PureTune "Daily Mix / Made For You" Liquid Glass Hero Card
+            let hero_tracks: &[Track] = if !tracks.is_empty() {
+                tracks
+            } else if !likes_tracks.is_empty() {
+                likes_tracks
+            } else {
+                recent_slice
+            };
+            if !hero_tracks.is_empty() {
+                let hero_title = match lang {
+                    Language::Vietnamese => "Gợi ý hôm nay",
+                    Language::German => "Täglicher Mix",
+                    Language::Russian => "Подборка дня",
+                    Language::Spanish => "Mix diario",
+                    Language::ChineseSimplified => "每日推荐",
+                    Language::English => "Daily Mix",
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(left_inset);
+                    ui.vertical(|ui| {
+                        ui.set_width(content_w);
+                        if let Some(idx) = render_daily_mix_hero(
+                            ui,
+                            hero_title,
+                            s.play_btn,
+                            hero_tracks,
+                            artwork,
+                            lang,
+                        ) {
+                            action.play_track_in_list = Some((idx, hero_tracks.to_vec()));
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+
+            // Layout buttons share the line of the first section's title.
+            let toggle_h = 34.0;
+            let toggle_row = Rect::from_min_size(
+                pos2(ui.min_rect().left() + left_inset, ui.cursor().top() - 4.0),
+                vec2(content_w, toggle_h),
+            );
+            let builder = egui::UiBuilder::new()
+                .id_salt("disc_layout")
+                .max_rect(toggle_row)
+                .layout(egui::Layout::right_to_left(egui::Align::Center));
+            if layout_mode_toggle(&mut ui.new_child(builder), track_layout, accent, lang) {
+                action.track_layout_changed = true;
+            }
+            if !has_shelves {
+                ui.add_space(toggle_h);
+            }
+
+            // 1. Primary personalized shelf as compact square cards
+            if let Some(first_shelf) = discover_shelves.first() {
+                render_discover_mix_shelf(
+                    ui,
+                    0,
+                    first_shelf,
+                    left_inset,
+                    peek_px,
+                    *track_layout,
+                    artwork,
+                    accent,
+                    lang,
+                    action,
+                );
+            }
+
+            // 2. "Recently played" compact square horizontal shelf (0 extra requests)
+            if !recent_slice.is_empty() && *track_layout != TrackLayout::Grid {
+                let list = indented_section(ui, left_inset, s.mfy_recent_title, None, |ui| {
+                    preview(*track_layout).render(
+                        ui,
+                        "disc_recent",
+                        recent_slice,
+                        artwork,
+                        waveform,
+                    )
+                });
+                if let Some((idx, r)) = list {
+                    if let Some(track) = recent_slice.get(idx) {
+                        if r.remove {
+                            action.remove_list_track = Some(RemoveTrackTarget::RecentHistory(idx));
+                        }
+                        action.apply_track_action(track, current_id, r, || {
+                            (idx, recent_slice.to_vec())
+                        });
+                    }
+                }
+            } else if !recent_slice.is_empty() {
+                render_horizontal_shelf(
+                    ui,
+                    "disc_recent_shelf",
+                    s.mfy_recent_title,
+                    None,
+                    left_inset,
+                    peek_px,
+                    accent,
+                    |ui| {
+                        for (idx, track) in recent_slice.iter().enumerate() {
+                            let cover = track
+                                .artwork_url
+                                .as_deref()
+                                .or(track.artist_avatar_url.as_deref());
+                            let (open, play, card_resp) = web_shelf_card(
+                                ui,
+                                ("disc_rec", idx, track.id),
+                                SHELF_CARD_W,
+                                &track.title,
+                                &track.artist,
+                                cover,
+                                current_id == Some(track.id),
+                                artwork,
+                            );
+                            let mut r = TrackRowAction::default();
+                            render_track_context_menu(&card_resp, track, false, lang, &mut r);
+                            let cover_r = card_resp.rect;
+                            crate::ui::local_playlists::add_to_playlist_cover_button(
+                                ui,
+                                pos2(cover_r.right() - 18.0, cover_r.top() + 18.0),
+                                card_resp.id.with("playlist"),
+                                track,
+                                lang,
+                                ui.rect_contains_pointer(cover_r),
+                            );
+                            if open || play {
+                                r.play = true;
+                            }
+                            if r.any_triggered() {
+                                if r.remove {
+                                    action.remove_list_track =
+                                        Some(RemoveTrackTarget::RecentHistory(idx));
+                                }
+                                action.apply_track_action(track, current_id, r, || {
+                                    (idx, recent_slice.to_vec())
+                                });
+                            }
+                        }
+                    },
+                );
+            }
+
+            // 3. Remaining personalized shelves ("Made For You", Artist Mixes, Replay / Playback...)
+            for (offset, shelf) in discover_shelves.iter().skip(1).enumerate() {
+                render_discover_mix_shelf(
+                    ui,
+                    offset + 1,
+                    shelf,
+                    left_inset,
+                    peek_px,
+                    *track_layout,
+                    artwork,
+                    accent,
+                    lang,
+                    action,
+                );
+            }
+
+            // 4. Recommended genre playlists as compact square cards
+            if !discover_playlists.is_empty() {
+                let pls_title = match lang {
+                    Language::Vietnamese => "Playlist gợi ý cho bạn",
+                    Language::German => "Empfohlene Playlists",
+                    Language::Russian => "Рекомендуемые плейлисты",
+                    Language::Spanish => "Playlists recomendadas",
+                    Language::ChineseSimplified => "推荐歌单",
+                    Language::English => "Recommended Playlists",
+                };
+                let shelf_id = ("disc_pls_shelf", genre.as_str());
+                if *track_layout != TrackLayout::Grid {
+                    let picked = indented_section(ui, left_inset, pls_title, None, |ui| {
+                        let row = |i: usize| playlist_row(&discover_playlists[i], lang);
+                        let count = discover_playlists.len();
+                        render_collection_rows(
+                            ui,
+                            shelf_id,
+                            *track_layout,
+                            true,
+                            count,
+                            row,
+                            artwork,
+                            accent,
+                            lang,
+                        )
+                    });
+                    match picked {
+                        Some(CollectionAction::Play(i)) => {
+                            action.play_discover_playlist = Some(discover_playlists[i].clone());
+                        }
+                        Some(CollectionAction::Open(i)) => {
+                            action.open_discover_playlist = Some(discover_playlists[i].clone());
+                        }
+                        None => {}
+                    }
+                } else {
+                render_horizontal_shelf(
+                    ui,
+                    shelf_id,
+                    pls_title,
+                    None,
+                    left_inset,
+                    peek_px,
+                    accent,
+                    |ui| {
+                        for (idx, pl) in discover_playlists.iter().enumerate() {
+                            let (open, play, _) = web_shelf_card(
+                                ui,
+                                ("disc_pl", idx, pl.id),
+                                SHELF_CARD_W,
+                                &pl.title,
+                                &pl.creator,
+                                pl.artwork_url.as_deref(),
+                                false,
+                                artwork,
+                            );
+                            if play {
+                                action.play_discover_playlist = Some(pl.clone());
+                            } else if open {
+                                action.open_discover_playlist = Some(pl.clone());
+                            }
+                        }
+                    },
+                );
+                }
+            }
+
+            // 5. Charts & Trending + Genre Filter section below personalized shelves (indented beside Sidebar)
+            charts_y = ui.cursor().top() - content_top;
+            ui.horizontal(|ui| {
+                ui.add_space(left_inset);
+                ui.vertical(|ui| {
+                    ui.set_width(content_w);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                        ui.label(
+                            egui::RichText::new(match lang {
+                                Language::Vietnamese => "Bảng xếp hạng & Thịnh hành",
+                                Language::German => "Charts & Trends",
+                                Language::Russian => "Чарты и тренды",
+                                Language::Spanish => "Listas y tendencias",
+                                Language::ChineseSimplified => "榜单与热门",
+                                Language::English => "Charts & Trending",
+                            })
+                            .font(bold(17.5))
+                            .color(ui_text_primary()),
+                        );
+                        ui.add_space(4.0);
+                        let (trend_lbl, top_lbl) = match lang {
+                            Language::Vietnamese => ("Thịnh hành", "Top 50"),
+                            Language::German => ("Im Trend", "Top 50"),
+                            Language::Russian => ("В тренде", "Топ 50"),
+                            Language::Spanish => ("Tendencias", "Top 50"),
+                            Language::ChineseSimplified => ("热门趋势", "Top 50"),
+                            Language::English => ("Trending", "Top 50"),
+                        };
+                        if chip_toggle(ui, trend_lbl, kind == "trending").clicked()
+                            && kind != "trending"
+                        {
+                            *kind = "trending".to_string();
+                            action.refresh_discover = true;
+                        }
+                        if chip_toggle(ui, top_lbl, kind == "top").clicked() && kind != "top" {
+                            *kind = "top".to_string();
+                            action.refresh_discover = true;
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    let genres: &[(&str, &str, &str)] = &[
+                        ("all-music", "All Music", "Tất cả"),
+                        ("electronic", "Electronic", "Electronic"),
+                        ("hiphoprap", "Hip-Hop & Rap", "Hip-Hop & Rap"),
+                        ("pop", "Pop", "Pop"),
+                        ("rbsoul", "R&B & Soul", "R&B & Soul"),
+                        ("rock", "Rock", "Rock"),
+                        ("indie", "Indie", "Indie"),
+                        ("ambient", "Ambient / Lo-Fi", "Ambient / Lo-Fi"),
+                        ("danceedm", "Dance & EDM", "Dance & EDM"),
+                        ("house", "House", "House"),
+                        ("jazzblues", "Jazz & Blues", "Jazz & Blues"),
+                    ];
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        for &(slug, en, vi) in genres {
+                            let lbl = match lang {
+                                Language::Vietnamese => vi,
+                                Language::German if slug == "all-music" => "Alle Genres",
+                                Language::Russian if slug == "all-music" => "Вся музыка",
+                                Language::Spanish if slug == "all-music" => "Toda la música",
+                                Language::ChineseSimplified if slug == "all-music" => "全部音乐",
+                                _ => en,
+                            };
+                            if chip_toggle(ui, lbl, genre == slug).clicked() && genre != slug {
+                                *genre = slug.to_string();
+                                action.refresh_discover = true;
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+
+                    if tracks.is_empty() && busy {
+                        ui.add_space(16.0);
+                        ui.vertical_centered(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                            paint_spinner(ui.painter(), r.center(), 10.0, time, accent);
+                        });
+                    }
+
+                    // The old songs dim while the new filter loads, then the new ones fade in.
+                    let loaded_t = anim_bool(ui.ctx(), Id::new("motly_disc_loaded"), !busy, 0.22);
+                    let list = ui
+                        .scope(|ui| {
+                            ui.multiply_opacity(egui::lerp(0.35..=1.0, loaded_t));
+                            preview(*track_layout).render(ui, "disc", tracks, artwork, waveform)
+                        })
+                        .inner;
+                    if let Some((idx, r)) = list {
+                        if let Some(track) = tracks.get(idx) {
+                            if r.remove {
+                                action.remove_list_track =
+                                    Some(RemoveTrackTarget::DiscoverCharts(idx));
+                            }
+                            action.apply_track_action(track, current_id, r, || {
+                                (idx, tracks.to_vec())
+                            });
+                        }
+                    }
+                    ui.add_space(FLOATING_BAR_CLEARANCE);
+                });
+            });
+        });
+
+    // New charts can change the height of the shelves above; keep the charts still on screen.
+    let anchor_id = Id::new("motly_discover_charts_y");
+    let rev = shelves_cache_key.2;
+    let before = ui.ctx().data(|d| d.get_temp::<(u64, f32)>(anchor_id));
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(anchor_id, (rev, charts_y)));
+    if let Some((old_rev, old_y)) = before {
+        let shift = charts_y - old_y;
+        let charts_seen = out.state.offset.y + out.inner_rect.height() > old_y;
+        if old_rev != rev && shift.abs() > 0.5 && charts_seen && out.state.offset.y > 0.0 {
+            out.state.offset.y = (out.state.offset.y + shift).max(0.0);
+            out.state.store(ui.ctx(), out.id);
+            ui.ctx().request_discard("charts moved");
+        }
+    }
+}
+
+/// "Good morning", "Good afternoon" or "Good evening" by the computer's clock.
+fn day_greeting(lang: Language) -> &'static str {
+    let [morning, afternoon, evening] = match lang {
+        Language::Vietnamese => ["Chào buổi sáng", "Chào buổi chiều", "Chào buổi tối"],
+        Language::German => ["Guten Morgen", "Guten Tag", "Guten Abend"],
+        Language::Russian => ["Доброе утро", "Добрый день", "Добрый вечер"],
+        Language::Spanish => ["Buenos días", "Buenas tardes", "Buenas noches"],
+        Language::ChineseSimplified => ["早上好", "下午好", "晚上好"],
+        Language::English => ["Good morning", "Good afternoon", "Good evening"],
+    };
+    match crate::time_fmt::local_hour() {
+        4..=11 => morning,
+        12..=17 => afternoon,
+        _ => evening,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_playlists_tab(
+    ui: &mut Ui,
+    user: Option<&User>,
+    playlists: &[Playlist],
+    selected: Option<&Playlist>,
+    can_delete_selected: bool,
+    busy: bool,
+    error: Option<&str>,
+    import_enabled: bool,
+    import_open: &mut bool,
+    import_input: &mut String,
+    import_name: &mut String,
+    import_busy: bool,
+    import_progress: Option<(usize, usize)>,
+    import_error: Option<&str>,
+    current_id: Option<u64>,
+    is_playing: bool,
+    active_pos_secs: f64,
+    compact: bool,
+    track_layout: &mut TrackLayout,
+    artwork: &mut ArtworkCache,
+    waveform: &mut WaveformCache,
+    accent: Color32,
+    time: f64,
+    lang: Language,
+    action: &mut MainViewAction,
+) {
+    let s = tr(lang);
+
+    if let Some(pl) = selected {
+        let d = render_playlist_detail(
+            ui,
+            s.playlists_title,
+            pl,
+            can_delete_selected,
+            busy,
+            current_id,
+            is_playing,
+            active_pos_secs,
+            compact,
+            track_layout,
+            artwork,
+            waveform,
+            accent,
+            time,
+            lang,
+        );
+        if d.back {
+            action.close_playlist = true;
+        }
+        if let Some(pid) = d.delete_playlist {
+            action.delete_imported_playlist = Some(pid);
+        }
+        if let Some(idx) = d.remove_track_index {
+            action.remove_list_track = Some(RemoveTrackTarget::Playlist {
+                playlist_id: pl.id,
+                index: idx,
+            });
+        }
+        action.apply_playlist_detail(d);
+        return;
+    }
+
+    if !import_enabled {
+        *import_open = false;
+    }
+
+    // ── Playlists Header + 3rd-Party Import Toggle ───────────────────────────
+    header_row(ui, true, |ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        ui.label(
+            egui::RichText::new(s.playlists_title)
+                .font(bold(22.0))
+                .color(ui_text_primary()),
+        );
+        let new_lbl = crate::ui::local_playlists::new_playlist_label(lang);
+        if chip_toggle(ui, new_lbl, false).clicked() {
+            crate::ui::local_playlists::request_new_playlist(ui.ctx());
+        }
+        if import_enabled {
+            let import_lbl = match lang {
+                Language::Vietnamese => "+ Nhập Playlist (YouTube, Spotify, Apple...)",
+                Language::German => "+ Playlist importieren (YouTube, Spotify...)",
+                Language::Russian => "+ Импорт плейлиста (YouTube, Spotify...)",
+                Language::Spanish => "+ Importar Playlist (YouTube, Spotify...)",
+                Language::ChineseSimplified => "+ 导入歌单（YouTube、Spotify 等）",
+                Language::English => "+ Import Playlist (YouTube, Spotify, Apple...)",
+            };
+            if chip_toggle(ui, import_lbl, *import_open).clicked() {
+                *import_open = !*import_open;
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if layout_mode_toggle(ui, track_layout, accent, lang) {
+                action.track_layout_changed = true;
+            }
+            let rresp = icon_button(ui, LUCIDE_REFRESH, s.playlists_refresh_tip);
+            if rresp.clicked() && !busy {
+                action.refresh_playlists = true;
+            }
+        });
+    });
+
+    if import_enabled && *import_open {
+        ui.add_space(10.0);
+        egui::Frame::NONE
+            .fill(glass(0.06))
+            .corner_radius(CornerRadius::same(14))
+            .stroke(Stroke::new(1.0_f32, glass(0.10)))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(match lang {
+                        Language::Vietnamese => "Đồng bộ Playlist từ YouTube, Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                        Language::German => "Playlist importieren von YouTube, Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                        Language::Russian => "Импорт плейлиста из YouTube, Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                        Language::Spanish => "Importar playlist desde YouTube, Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                        Language::ChineseSimplified => "从 YouTube、Spotify、Apple Music、Deezer、Tidal、Amazon Music、Resso 导入歌单",
+                        Language::English => "Import Playlist from YouTube, Spotify, Apple Music, Deezer, Tidal, Amazon Music, Resso",
+                    })
+                    .font(crate::ui::theme::semibold(14.0))
+                    .color(ui_text_primary()),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(match lang {
+                        Language::Vietnamese => "Dán link playlist công khai HOẶC danh sách bài hát (mỗi dòng: Nghệ sĩ - Tên bài hát hoặc CSV):",
+                        Language::German => "Öffentlichen Playlist-Link ODER Titelliste einfügen (pro Zeile: Künstler - Titel oder CSV):",
+                        Language::Russian => "Вставьте публичную ссылку на плейлист ИЛИ список треков (Исполнитель - Название или CSV):",
+                        Language::Spanish => "Pega un enlace público de playlist O una lista de pistas (Artista - Título o CSV):",
+                        Language::ChineseSimplified => "粘贴公开歌单链接或曲目列表（每行：艺人 - 歌名 或 CSV）：",
+                        Language::English => "Paste a public playlist URL OR a track list (one per line: Artist - Title or CSV):",
+                    })
+                    .font(regular(12.0))
+                    .color(ui_text_secondary()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    ui.label(
+                        egui::RichText::new(match lang {
+                            Language::Vietnamese => "Tên playlist (tuỳ chọn):",
+                            Language::German => "Playlist-Name (optional):",
+                            Language::Russian => "Название плейлиста (необяз.):",
+                            Language::Spanish => "Nombre de playlist (opcional):",
+                            Language::ChineseSimplified => "歌单名称（可选）：",
+                            Language::English => "Playlist name (optional):",
+                        })
+                        .font(regular(12.5))
+                        .color(ui_text_secondary()),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(import_name)
+                            .text_color(ui_text_primary())
+                            .desired_width(ui.available_width().clamp(140.0, 240.0))
+                            .hint_text(s.import_name_hint),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::multiline(import_input)
+                        .text_color(ui_text_primary())
+                        .desired_rows(3)
+                        .desired_width(ui.available_width())
+                        .hint_text(s.import_hint_text),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    let btn_lbl = if import_busy {
+                        if let Some((cur, tot)) = import_progress {
+                            import_matching_label(lang, cur, tot)
+                        } else {
+                            s.import_starting_btn.to_string()
+                        }
+                    } else {
+                        match lang {
+                            Language::Vietnamese => "Bắt đầu đồng bộ",
+                            Language::German => "In LumenSCL importieren",
+                            Language::Russian => "Импортировать в LumenSCL",
+                            Language::Spanish => "Importar a LumenSCL",
+                            Language::ChineseSimplified => "导入到 LumenSCL",
+                            Language::English => "Import to LumenSCL",
+                        }
+                        .to_string()
+                    };
+                    if pill_button(ui, &btn_lbl, true, accent).clicked()
+                        && !import_busy
+                        && !import_input.trim().is_empty()
+                    {
+                        action.start_import_playlist =
+                            Some((import_input.clone(), import_name.clone()));
+                    }
+                    if let Some(err) = import_error {
+                        ui.label(egui::RichText::new(err).font(regular(12.5)).color(ERROR_RED));
+                    }
+                });
+            });
+    }
+
+    if user.is_none() && playlists.is_empty() {
+        ui.add_space(16.0);
+        empty_state(ui, s.playlists_signin_title, s.playlists_signin_sub);
+        ui.add_space(10.0);
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                if pill_button(ui, s.signin_with_soundcloud, true, accent).clicked() {
+                    action.start_browser_oauth = true;
+                }
+                if pill_button(ui, s.account_settings_btn, false, accent).clicked() {
+                    action.open_account_settings = true;
+                }
+            });
+        });
+        return;
+    }
+
+    // ── Playlists Responsive Card Grid ───────────────────────────────────────
+    if let Some(err) = error {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(err)
+                .font(regular(13.0))
+                .color(ERROR_RED),
+        );
+    }
+    ui.add_space(12.0);
+
+    if playlists.is_empty() {
+        if busy {
+            ui.add_space(40.0);
+            ui.vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                paint_spinner(ui.painter(), r.center(), 11.0, time, accent);
+            });
+        } else {
+            empty_state(ui, s.playlists_empty_title, s.playlists_empty_sub);
+        }
+        return;
+    }
+
+    ScrollArea::vertical()
+        .id_salt("motly_pl_grid")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if *track_layout != TrackLayout::Grid {
+                let row = |i: usize| playlist_row(&playlists[i], lang);
+                match render_collection_rows(
+                    ui,
+                    "motly_pl_rows",
+                    *track_layout,
+                    false,
+                    playlists.len(),
+                    row,
+                    artwork,
+                    accent,
+                    lang,
+                ) {
+                    Some(CollectionAction::Play(i)) => action.play_playlist = Some(playlists[i].id),
+                    Some(CollectionAction::Open(i)) => action.open_playlist = Some(playlists[i].id),
+                    None => {}
+                }
+                ui.add_space(FLOATING_BAR_CLEARANCE);
+                return;
+            }
+            let gap = 14.0;
+            let avail = ui.available_width().max(220.0);
+            let cols = ((avail + gap) / 186.0).floor().max(1.0) as usize;
+            let card_w = ((avail - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(150.0);
+
+            for chunk in playlists.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for pl in chunk {
+                        let c = playlist_card(ui, pl, card_w, artwork, lang);
+                        if c.open {
+                            action.open_playlist = Some(pl.id);
+                        }
+                        if c.play {
+                            action.play_playlist = Some(pl.id);
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+            }
+            ui.add_space(FLOATING_BAR_CLEARANCE);
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_queue_tab(
+    ui: &mut Ui,
+    queue: &[Track],
+    queue_index: Option<usize>,
+    recent_history: &[Track],
+    queue_page_recent: &mut bool,
+    is_playing: bool,
+    compact: bool,
+    artwork: &mut ArtworkCache,
+    accent: Color32,
+    time: f64,
+    lang: Language,
+    action: &mut MainViewAction,
+) {
+    let s = tr(lang);
+    header_row(ui, true, |ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        ui.label(
+            egui::RichText::new(s.queue_title)
+                .font(bold(22.0))
+                .color(ui_text_primary()),
+        );
+        if chip_toggle(
+            ui,
+            &format!("{} ({})", s.queue_tab_up_next, queue.len()),
+            !*queue_page_recent,
+        )
+        .clicked()
+        {
+            *queue_page_recent = false;
+        }
+        if chip_toggle(
+            ui,
+            &format!("{} ({})", s.queue_tab_recent, recent_history.len()),
+            *queue_page_recent,
+        )
+        .clicked()
+        {
+            *queue_page_recent = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if *queue_page_recent {
+                if !recent_history.is_empty()
+                    && icon_button(ui, LUCIDE_TRASH, s.clear_history_btn).clicked()
+                {
+                    action.clear_recent_history = true;
+                }
+                if pill_button(ui, wrapped_export_btn_label(lang), false, accent).clicked() {
+                    action.export_wrapped = true;
+                }
+            } else if !queue.is_empty() {
+                if icon_button(ui, LUCIDE_TRASH, s.clear_queue_tip).clicked() {
+                    action.clear_queue = true;
+                }
+                if icon_button(ui, LUCIDE_SHUFFLE, s.shuffle_btn).clicked() {
+                    action.shuffle_queue = true;
+                }
+            }
+        });
+    });
+    ui.add_space(12.0);
+
+    let row_h = if compact { 48.0 } else { 58.0 };
+
+    if *queue_page_recent {
+        if recent_history.is_empty() {
+            empty_state(ui, s.recent_empty_title, s.recent_empty_sub);
+            return;
+        }
+        let cur_id = queue_index.and_then(|idx| queue.get(idx)).map(|t| t.id);
+        ScrollArea::vertical()
+            .id_salt("motly_recent_scroll")
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, recent_history.len() + 2, |ui, row_range| {
+                for i in row_range {
+                    let Some(t) = recent_history.get(i) else {
+                        let _ = ui.allocate_exact_size(vec2(1.0, row_h), Sense::hover());
+                        continue;
+                    };
+                    let r = track_row(
+                        ui,
+                        ("rec_row", i, t.id),
+                        i,
+                        t,
+                        cur_id == Some(t.id),
+                        is_playing,
+                        false,
+                        compact,
+                        artwork,
+                        accent,
+                        time,
+                        lang,
+                    );
+                    if r.play {
+                        action.play_track_in_list = Some((i, recent_history.to_vec()));
+                    }
+                    if r.play_next {
+                        action.play_next_track = Some(t.clone());
+                    }
+                    if r.enqueue {
+                        action.enqueue_track = Some(t.clone());
+                    }
+                    if r.remove {
+                        action.remove_list_track = Some(RemoveTrackTarget::RecentHistory(i));
+                    }
+                    if r.toggle_like {
+                        let (liked, _) = effective_track_like(t);
+                        action.toggle_like = Some((t.id, !liked));
+                    }
+                    if r.copy_link {
+                        action.copy_track_link = t.permalink_url.clone();
+                    }
+                    if let Some(aid) = r.open_artist {
+                        action.open_artist = Some(aid);
+                    }
+                }
+            });
+        return;
+    }
+
+    if queue.is_empty() {
+        empty_state(ui, s.queue_empty_title, s.queue_empty_sub);
+        return;
+    }
+
+    ScrollArea::vertical()
+        .id_salt("motly_queue_scroll")
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, queue.len() + 2, |ui, row_range| {
+            for i in row_range {
+                let Some(t) = queue.get(i) else {
+                    let _ = ui.allocate_exact_size(vec2(1.0, row_h), Sense::hover());
+                    continue;
+                };
+                let r = track_row(
+                    ui,
+                    ("q_row", i, t.id),
+                    i,
+                    t,
+                    queue_index == Some(i),
+                    is_playing,
+                    true,
+                    compact,
+                    artwork,
+                    accent,
+                    time,
+                    lang,
+                );
+                if r.play {
+                    action.play_queue_index = Some(i);
+                }
+                if r.play_next {
+                    action.play_next_track = Some(t.clone());
+                }
+                if r.toggle_like {
+                    let (liked, _) = effective_track_like(t);
+                    action.toggle_like = Some((t.id, !liked));
+                }
+                if r.move_up {
+                    action.move_queue_item = Some((i, -1));
+                }
+                if r.move_down {
+                    action.move_queue_item = Some((i, 1));
+                }
+                if r.remove {
+                    action.remove_queue_index = Some(i);
+                }
+                if r.copy_link {
+                    action.copy_track_link = t.permalink_url.clone();
+                }
+                if let Some(aid) = r.open_artist {
+                    action.open_artist = Some(aid);
+                }
+            }
+            if let Some(moved) = finish_queue_drag(
+                ui,
+                queue,
+                queue_index,
+                is_playing,
+                artwork,
+                accent,
+                time,
+                lang,
+            ) {
+                action.move_queue_item = Some(moved);
+            }
+        });
+}
+
+fn reset_vertical_scroll_if_needed(
+    ui: &Ui,
+    id_salt: &'static str,
+    reset: &mut bool,
+    sa: ScrollArea,
+) -> ScrollArea {
+    if std::mem::take(reset) {
+        // Clear persisted offset, kinetic velocity, and any in-flight target animation so a
+        // fresh search immediately lands at the top and stays there on subsequent frames.
+        let sa_id = ui.make_persistent_id(Id::new(id_salt));
+        egui::scroll_area::State::default().store(ui.ctx(), sa_id);
+        sa.vertical_scroll_offset(0.0)
+    } else {
+        sa
+    }
+}
+
+fn matches_filter(field: &str, needle_lower: &str, needle_ascii: bool) -> bool {
+    if needle_ascii && field.is_ascii() {
+        contains_ascii_icase(field, needle_lower)
+    } else {
+        field.to_lowercase().contains(needle_lower)
+    }
+}
+
+fn contains_ascii_icase(haystack: &str, needle_lower_ascii: &str) -> bool {
+    let n = needle_lower_ascii.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_vertical_scroll_if_needed_resets_once_and_preserves_load_more_offset() {
+        let ctx = egui::Context::default();
+        let salt = "motly_search_scroll_test";
+        let mut reset_flag = false;
+        let mut observed_offset = -1.0_f32;
+        let frame_input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+
+        // Frame 1: user has scrolled halfway down (offset y = 320).
+        let _ = ctx.run(frame_input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let out = reset_vertical_scroll_if_needed(
+                    ui,
+                    salt,
+                    &mut reset_flag,
+                    ScrollArea::vertical()
+                        .id_salt(salt)
+                        .vertical_scroll_offset(320.0)
+                        .auto_shrink([false, false]),
+                )
+                .show(ui, |ui| {
+                    ui.allocate_exact_size(vec2(200.0, 2000.0), Sense::hover());
+                });
+                observed_offset = out.state.offset.y;
+            });
+        });
+        assert!((observed_offset - 320.0).abs() < 1.0);
+
+        // Frame 2 (Load More / append): reset_flag is false -> stays at 320.
+        let _ = ctx.run(frame_input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let out = reset_vertical_scroll_if_needed(
+                    ui,
+                    salt,
+                    &mut reset_flag,
+                    ScrollArea::vertical()
+                        .id_salt(salt)
+                        .auto_shrink([false, false]),
+                )
+                .show(ui, |ui| {
+                    ui.allocate_exact_size(vec2(200.0, 2400.0), Sense::hover());
+                });
+                observed_offset = out.state.offset.y;
+            });
+        });
+        assert!((observed_offset - 320.0).abs() < 1.0);
+
+        // Frame 3 (New Search): reset_flag is true -> jumps to 0 and consumes flag.
+        reset_flag = true;
+        let _ = ctx.run(frame_input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let out = reset_vertical_scroll_if_needed(
+                    ui,
+                    salt,
+                    &mut reset_flag,
+                    ScrollArea::vertical()
+                        .id_salt(salt)
+                        .auto_shrink([false, false]),
+                )
+                .show(ui, |ui| {
+                    ui.allocate_exact_size(vec2(200.0, 2000.0), Sense::hover());
+                });
+                observed_offset = out.state.offset.y;
+            });
+        });
+        assert!(!reset_flag);
+        assert!(observed_offset.abs() < 0.01);
+
+        // Frame 4: stays at top (0.0) after flag was consumed.
+        let _ = ctx.run(frame_input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let out = reset_vertical_scroll_if_needed(
+                    ui,
+                    salt,
+                    &mut reset_flag,
+                    ScrollArea::vertical()
+                        .id_salt(salt)
+                        .auto_shrink([false, false]),
+                )
+                .show(ui, |ui| {
+                    ui.allocate_exact_size(vec2(200.0, 2000.0), Sense::hover());
+                });
+                observed_offset = out.state.offset.y;
+            });
+        });
+        assert!(observed_offset.abs() < 0.01);
+    }
+}

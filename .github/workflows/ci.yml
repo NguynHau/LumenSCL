@@ -1,0 +1,228 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Rust Test, Clippy & Platform Checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Linux and Windows build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mingw-w64 pkg-config libasound2-dev libdbus-1-dev
+
+      - name: Install Rust stable with Windows GNU target
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-gnu
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Run AI PR reviewer unit tests
+        working-directory: .
+        run: python3 -m unittest discover -s .github/scripts/ai_review -v
+
+      - name: Run Clippy for Linux host
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Check demo-capture feature
+        run: cargo check --locked --features demo-capture
+
+      - name: Run Clippy for Windows target
+        run: cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings
+
+      - name: Check Windows target compilation
+        run: cargo check --locked --target x86_64-pc-windows-gnu
+
+      - name: Check Linux target compilation
+        run: cargo check --locked --target x86_64-unknown-linux-gnu
+
+  macos:
+    name: macOS Build, Test & Package
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust stable (Apple Silicon + Intel targets)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Run AI PR reviewer unit tests
+        working-directory: .
+        run: python3 -m unittest discover -s .github/scripts/ai_review -v
+
+      - name: Run Clippy for Apple Silicon & Intel
+        run: |
+          cargo clippy --locked --target aarch64-apple-darwin --all-targets -- -D warnings
+          cargo clippy --locked --target x86_64-apple-darwin --all-targets -- -D warnings
+
+      - name: Package universal MotlySCL.app
+        working-directory: .
+        run: ./scripts/build-macos.sh --universal
+
+      - name: Smoke-test the bundle
+        working-directory: .
+        run: |
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" dist/MotlySCL.app/Contents/Info.plist
+          lipo -archs dist/MotlySCL.app/Contents/MacOS/MotlySCL
+          codesign --verify --deep --strict dist/MotlySCL.app
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MotlySCL-macos
+          path: |
+            dist/MotlySCL-*-macos.zip
+            dist/SHA256SUMS.txt
+
+  windows-installer:
+    name: Windows Installer (Inno Setup) Smoke Check
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Compile and smoke-test Inno Setup script
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($null -eq $cmd) {
+              throw "Inno Setup 6 (ISCC.exe) is not pre-installed at '$iscc' and was not found on PATH."
+            }
+            $iscc = $cmd.Source
+          }
+
+          $stub = Join-Path $env:RUNNER_TEMP 'lumen-scl-stub.exe'
+          [System.IO.File]::WriteAllBytes($stub, [byte[]](0x4D, 0x5A, 0x90, 0x00))
+
+          & $iscc "/DAppVersion=0.0.0-ci" "/DBinaryPath=$stub" "packaging\windows\lumenscl.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+
+          $setupExe = (Resolve-Path 'release-dist\MotlySCL-Setup-x64.exe').Path
+          $installDir = Join-Path $env:RUNNER_TEMP 'motlyscl-inst-smoke'
+          $logFile = Join-Path $env:RUNNER_TEMP 'motlyscl-setup-smoke.log'
+
+          $proc = Start-Process -FilePath $setupExe -ArgumentList @(
+            '/VERYSILENT',
+            '/SUPPRESSMSGBOXES',
+            '/NORESTART',
+            "/LOG=$logFile",
+            "/DIR=$installDir",
+            '/TASKS=desktopicon'
+          ) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $logFile) { Get-Content -LiteralPath $logFile }
+            throw "MotlySCL-Setup-x64.exe failed with exit code $($proc.ExitCode)"
+          }
+
+          $logContent = Get-Content -LiteralPath $logFile -Raw
+          Write-Host '=== RedirectionGuard lines from setup log ==='
+          Get-Content -LiteralPath $logFile | Select-String -Pattern 'RedirectionGuard|Creating desktop|Creating Start' | ForEach-Object { Write-Host $_.Line }
+          if ($logContent -match 'RedirectionGuard' -and $logContent -notmatch 'RedirectionGuard.*(Not enabling|Not changing mode\.)') {
+            throw 'Expected RedirectionGuard to remain disabled (Not enabling / Not changing mode.) for per-user installer.'
+          }
+
+          $installedExe = Join-Path $installDir 'lumen-scl.exe'
+          $desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'LumenSCL.lnk'
+          if (-not (Test-Path -LiteralPath $installedExe)) {
+            throw "Expected installed binary missing at '$installedExe'"
+          }
+          if (-not (Test-Path -LiteralPath $desktopLnk)) {
+            throw "Expected desktop shortcut missing at '$desktopLnk'"
+          }
+
+          $unins = Join-Path $installDir 'unins000.exe'
+          if (-not (Test-Path -LiteralPath $unins)) {
+            throw "Expected uninstaller missing at '$unins'"
+          }
+
+          # Verify silent uninstall preserves %LOCALAPPDATA%\MotlySCL by default.
+          $localDataDir = Join-Path $env:LOCALAPPDATA 'MotlySCL'
+          $sentinelCfg = Join-Path $localDataDir 'config.json'
+          New-Item -ItemType Directory -Path $localDataDir -Force | Out-Null
+          Set-Content -LiteralPath $sentinelCfg -Value '{"volume":0.5}' -Encoding UTF8
+
+          $uproc = Start-Process -FilePath $unins -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($uproc.ExitCode -ne 0) {
+            throw "Silent uninstall (keep data) failed with exit code $($uproc.ExitCode)"
+          }
+          # Wait for Inno Setup Phase-2 uninstaller stub to finish deleting unins000.exe before reinstalling.
+          for ($i = 0; $i -lt 30 -and (Test-Path -LiteralPath $unins); $i++) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path -LiteralPath $unins) {
+            throw "Inno Setup Phase-2 uninstaller stub did not remove '$unins' within 15s"
+          }
+          if (-not (Test-Path -LiteralPath $sentinelCfg)) {
+            throw "Silent uninstall without /PURGEDATA unexpectedly deleted '$sentinelCfg'"
+          }
+
+          # Reinstall and verify /VERYSILENT /PURGEDATA removes %LOCALAPPDATA%\MotlySCL cleanly.
+          $reproc = Start-Process -FilePath $setupExe -ArgumentList @(
+            '/VERYSILENT',
+            '/SUPPRESSMSGBOXES',
+            '/NORESTART',
+            "/DIR=$installDir"
+          ) -Wait -PassThru
+          if ($reproc.ExitCode -ne 0) {
+            throw "Reinstall before /PURGEDATA test failed with exit code $($reproc.ExitCode)"
+          }
+          $pproc = Start-Process -FilePath $unins -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/PURGEDATA') -Wait -PassThru
+          if ($pproc.ExitCode -ne 0) {
+            throw "Silent uninstall with /PURGEDATA failed with exit code $($pproc.ExitCode)"
+          }
+          for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $localDataDir); $i++) {
+            Start-Sleep -Milliseconds 250
+          }
+          if (Test-Path -LiteralPath $localDataDir) {
+            throw "Silent uninstall with /PURGEDATA failed to delete '$localDataDir'"
+          }

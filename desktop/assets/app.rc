@@ -1,0 +1,31 @@
+1 ICON "icon.ico"
+1 24 "lumenscl.manifest"
+101 ICON "taskbar_prev.ico"
+102 ICON "taskbar_play.ico"
+103 ICON "taskbar_pause.ico"
+104 ICON "taskbar_next.ico"
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "LumenSCL"
+      VALUE "FileDescription", "LumenSCL - Native Rust SoundCloud Desktop Client"
+      VALUE "FileVersion", "1.0.0.0"
+      VALUE "InternalName", "lumen-scl"
+      VALUE "OriginalFilename", "lumen-scl.exe"
+      VALUE "ProductName", "LumenSCL"
+      VALUE "ProductVersion", "1.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

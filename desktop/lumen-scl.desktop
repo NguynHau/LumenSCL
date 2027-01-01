@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LumenSCL
+Comment=Native SoundCloud music player
+Exec=lumen-scl
+Icon=lumen-scl
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+StartupWMClass=lumen-scl
+X-GNOME-UsesNotifications=true

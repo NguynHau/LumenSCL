@@ -1,0 +1,88 @@
+name: Sync GitHub Release Notes
+
+on:
+  # Automatic runs are off: this workflow is set up for the original MotlySCL project.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to update (e.g. v1.8.2)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  sync-notes:
+    name: Update Release Description from docs/releases
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+
+      - name: Apply release notes to matching GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          FILES=()
+          if [ -n "${INPUT_TAG:-}" ]; then
+            if [[ ! "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "ERROR: invalid release tag: $INPUT_TAG" >&2
+              exit 1
+            fi
+            FILES=("docs/releases/${INPUT_TAG}.md")
+          else
+            DIFF_OUT="$(git diff --name-only --diff-filter=AM HEAD~1 HEAD -- 'docs/releases/v*.md')"
+            if [ -n "$DIFF_OUT" ]; then
+              mapfile -t FILES <<< "$DIFF_OUT"
+            fi
+          fi
+
+          for f in "${FILES[@]}"; do
+            [ -n "$f" ] || continue
+            [ -f "$f" ] || continue
+            TAG="$(basename "$f" .md)"
+            if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+              echo "Updating GitHub Release notes for $TAG from $f..."
+              CURRENT_BODY="$(gh release view "$TAG" -R "$GH_REPO" --json body -q .body)"
+              MERGED_NOTES="$(mktemp)"
+              CURRENT_BODY="$CURRENT_BODY" NOTES_FILE="$f" MERGED_NOTES="$MERGED_NOTES" python3 - <<'PYEOF'
+          import os, pathlib, re
+
+          new_notes = pathlib.Path(os.environ["NOTES_FILE"]).read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+          current_body = os.environ["CURRENT_BODY"].replace("\r\n", "\n")
+
+          # Preserve any existing VirusTotal Reports block on the GitHub Release unless the
+          # checked-in release notes file already defines one.
+          if not re.search(r"^### VirusTotal Reports\b", new_notes, re.M):
+              marked = re.search(
+                  r"<!-- virustotal-reports:start -->.*?<!-- virustotal-reports:end -->",
+                  current_body,
+                  re.S,
+              )
+              plain = re.search(
+                  r"^### VirusTotal Reports\n.*?(?=^## |\Z)",
+                  current_body,
+                  re.M | re.S,
+              )
+              vt_block = (marked.group(0) if marked else (plain.group(0) if plain else "")).strip()
+              if vt_block:
+                  new_notes = f"{new_notes}\n\n{vt_block}"
+
+          pathlib.Path(os.environ["MERGED_NOTES"]).write_text(f"{new_notes}\n", encoding="utf-8")
+          PYEOF
+              gh release edit "$TAG" -R "$GH_REPO" \
+                --title "MotlySCL $TAG" \
+                --notes-file "$MERGED_NOTES"
+              rm -f "$MERGED_NOTES"
+            else
+              echo "Skipping $TAG (GitHub Release does not exist yet)."
+            fi
+          done

@@ -1,0 +1,40 @@
+# Rust build artifacts
+/target/
+/desktop/target/
+
+# macOS packaging output
+/dist/
+*.dmg
+*.icns
+# ...except the icon that ships with the repo
+!packaging/macos/AppIcon.icns
+/AppDir/
+/MotlySCL*.AppImage
+/linuxdeploy*.AppImage
+/desktop/AppDir/
+/desktop/MotlySCL*.AppImage
+/desktop/linuxdeploy*.AppImage
+
+# Runtime config & cache
+config.json
+secrets.key
+cache/
+
+# Environment & logs
+.env
+.env.*
+*.log
+
+# OS, editor & local debug screenshots
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.serena/
+Screenshot*.png
+
+# Python bytecode & local AI review reports
+__pycache__/
+*.pyc
+ai-pr-review.md
+ai-audit-report.md
